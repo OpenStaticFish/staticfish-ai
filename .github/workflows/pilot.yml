@@ -8,14 +8,6 @@ on:
         type: choice
         options: [evidence, smoke, review]
         default: evidence
-      profile:
-        description: Private proxy model profile
-        type: choice
-        options: [chattybox-default, chattybox-review, zigcraft, custom]
-        default: zigcraft
-      model:
-        description: Model ID when profile is custom
-        type: string
       pr_number:
         description: Open same-repository PR for evidence or review
         type: number
@@ -41,8 +33,7 @@ jobs:
     uses: ./.github/workflows/run.yml
     with:
       task: ${{ inputs.task }}
-      profile: ${{ inputs.profile }}
-      model: ${{ inputs.model }}
+      profile: zigcraft
       pr-number: ${{ fromJSON(format('{0}', inputs.pr_number || 0)) }}
       head-sha: ${{ inputs.head_sha }}
       publish: ${{ inputs.task == 'review' && format('{0}', inputs.publish) == 'true' }}

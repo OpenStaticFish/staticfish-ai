@@ -6,7 +6,7 @@ Start in a test repository. You can exercise inference before installing a GitHu
 
 The **StaticFish AI pilot** workflow is manual and runs from `main`. `evidence` verifies GitHub context collection and the reusable workflow without proxy credentials. Supply a same-repository PR number and its exact head SHA. The `smoke` and `review` tasks join the private tailnet; configure `STATICFISH_PROXY_URL`, `STATICFISH_PROXY_KEY`, `STATICFISH_TS_CLIENT_ID`, and `STATICFISH_TS_AUDIENCE` in this repository first. Review is a dry run unless you explicitly select `publish` and configure the [GitHub App](github-app.md).
 
-The pilot defaults to `zigcraft`, the private-proxy profile for GPT-6.2 Sol.
+All model-backed pilot tasks use GPT-6.2 Sol through the `zigcraft` private-proxy profile. Callers of the reusable workflow can still select their own model profile.
 
 Authorize this caller separately in Tailscale. Its trusted caller is `OpenStaticFish/staticfish-ai` on `refs/heads/main`; its reusable workflow is `.github/workflows/run.yml`. Reuse neither another repository's publishing token nor its repo-bound Tailscale identity.
 
