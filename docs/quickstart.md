@@ -10,6 +10,8 @@ All model-backed pilot tasks use GPT-6.2 Sol through the `zigcraft` private-prox
 
 Authorize this caller separately in Tailscale. Its trusted caller is `OpenStaticFish/staticfish-ai` on `refs/heads/main`; its reusable workflow is `.github/workflows/run.yml`. Reuse neither another repository's publishing token nor its repo-bound Tailscale identity.
 
+Find the exact head SHA for the preview with `gh pr view PR_NUMBER --json headRefOid --jq .headRefOid`. Use the PR's head commit rather than GitHub's synthetic merge commit.
+
 ## 1. Run proxy smoke
 
 Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch. Replace `FULL_COMMIT_SHA` with the reviewed commit from [StaticFish AI](https://github.com/OpenStaticFish/staticfish-ai/commits/main).
