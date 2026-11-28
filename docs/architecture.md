@@ -2,7 +2,7 @@
 
 ## Shared workflows
 
-StaticFish AI will publish reusable `workflow_call` entry points. A consuming repository keeps a short caller workflow for its events, schedules, and permissions. It pins the shared workflow to a commit SHA and chooses its own provider profile and review policy. Project-specific Markdown prompt additions are read from a trusted revision.
+StaticFish AI exposes one reusable `workflow_call` entry point. A consuming repository keeps a short caller workflow for its events, schedules, and permissions. It pins the shared workflow to a commit SHA and chooses its own provider profile and review policy. Project-specific Markdown prompt additions are read from a trusted revision.
 
 The shared repository owns the pinned OpenCode CLI, default Markdown prompts, context collection, and output validation. A run records the workflow revision, prompt revision, CLI version, provider/model and reasoning settings, and relevant source SHAs. This makes the setup and inputs reproducible; model output can still vary.
 
@@ -17,9 +17,20 @@ The shared repository owns the pinned OpenCode CLI, default Markdown prompts, co
 
 ## GitHub App
 
-StaticFish AI will be an organization-owned GitHub App installed on selected repositories. It will give reviews, comments, issues, statuses, and automation PRs a consistent identity. Actions handles events and schedules, so the first release needs no webhook receiver.
+The workflow can publish as an organization-owned GitHub App installed on selected repositories. It gives reviews, comments, issues, statuses, and automation PRs a consistent identity. Actions handles events and schedules, so no webhook receiver is needed.
 
 Inference and publication run separately. Inference receives only the task context and model access it needs. The publisher validates the result and verifies the target revision before minting a short-lived installation token scoped to the repository and operation. Summary-only runs and proxy smoke do not need an App token.
+
+1. **Prepare:** Fetch tracked blobs or a pinned diff through the GitHub API. Choose the prompt and repository policy from the trusted default branch. Never check out PR code or run repository-provided scripts.
+2. **Infer:** Run OpenCode in an empty project with all tools denied and a minimal environment. Validate the structured response. GitHub Actions artifacts carry bounded context and, when publishing is enabled, the validated response between jobs. Artifacts expire after one day; people with repository Actions access can download them.
+3. **Publish:** Validate the result again, recheck repository state, and use a scoped GitHub App token. Proposals go to separate branches; a conditional GitHub commit prevents silently overwriting a concurrent push. Publication comments carry markers so retries can update a prior comment.
+
+## Current limitations
+
+- Reviews use the full pinned diff; incremental review is not implemented. Evidence-only runs report metadata for same-repository Actions run and artifact links, not capture/job matching or media verification.
+- Slash commands listen to issue comments and PR conversation comments. Inline diff comments use a PR merge-ref event; support would need a separate trusted event handoff.
+- Translation inputs are bounded JSON source/target file pairs. Combined multi-locale files (for example, a widget catalog that stores every locale in one JSON file) need an adapter. Large catalog sets can be split across separate calls.
+- The status publisher writes completed statuses after a valid review. It does not write a pending or failure status when inference itself fails, and it does not invalidate a previous status for the same head if only the base advanced. Treat it as advisory until those cases have been exercised and the repository’s ruleset handles them.
 
 ## Optional integrations
 

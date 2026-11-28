@@ -2,7 +2,7 @@
 
 StaticFish AI is an OpenStaticFish project for sharing AI-assisted GitHub workflows under one recognizable bot identity. GitHub Actions runs the jobs, OpenCode runs inference, and the StaticFish AI GitHub App will publish the results.
 
-**Status:** Early design. The reusable workflows and GitHub App are not available for installation yet.
+**Status:** The [reusable workflow](.github/workflows/run.yml) is implemented. Run it in dry-run mode with a compatible proxy, or configure a GitHub App for publication. A StaticFish AI App installation is not bundled.
 
 ## First release
 
@@ -13,4 +13,11 @@ StaticFish AI is an OpenStaticFish project for sharing AI-assisted GitHub workfl
 
 Test generation and visual analysis are planned as optional integrations. Projects supply their own test validation or visual evidence.
 
-See [Architecture](docs/architecture.md) for the workflow boundaries and rollout plan.
+## Documentation
+
+- [Quickstart](docs/quickstart.md) — run a proxy smoke test and preview a PR review.
+- [Configuration](docs/configuration.md) — tasks, provider profiles, repository policy, and prompts.
+- [GitHub App setup](docs/github-app.md) — bot identity, repository permissions, and rollout.
+- [Architecture](docs/architecture.md) — job boundaries, current limitations, and optional integrations.
+
+The docs are plain Markdown with relative links so they can move into a docs site later.

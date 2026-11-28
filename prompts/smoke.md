@@ -1,0 +1,1 @@
+Reply with exactly STATICFISH_PROXY_OK

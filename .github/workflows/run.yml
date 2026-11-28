@@ -1,0 +1,186 @@
+name: StaticFish AI
+
+on:
+  workflow_call:
+    inputs:
+      task:
+        description: review, shadow, evidence, triage, slash, audit, i18n-missing, i18n-quality, or smoke
+        type: string
+        required: true
+      profile:
+        description: chattybox-review, chattybox-default, zigcraft, or custom
+        type: string
+        required: true
+      model:
+        description: Model ID for the custom profile
+        type: string
+      config-path:
+        type: string
+        default: .github/staticfish-ai.json
+      runner:
+        type: string
+        default: ubuntu-24.04
+      pr-number:
+        type: number
+        default: 0
+      head-sha:
+        type: string
+      publish:
+        type: boolean
+        default: false
+      tailscale:
+        type: boolean
+        default: false
+    secrets:
+      PROXY_BASE_URL:
+        required: false
+      PROXY_KEY:
+        required: false
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      TS_CLIENT_ID:
+        required: false
+      TS_AUDIENCE:
+        required: false
+
+permissions: {}
+
+concurrency:
+  group: staticfish-${{ inputs.task }}-${{ github.event.pull_request.number || inputs.pr-number || 'repo' }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      ready: ${{ steps.prepare.outputs.ready }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TASK: ${{ inputs.task }}
+          PROFILE: ${{ inputs.profile }}
+          CUSTOM_MODEL: ${{ inputs.model }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+          PR_NUMBER: ${{ inputs.pr-number }}
+          HEAD_SHA: ${{ inputs.head-sha }}
+          SHARED_SHA: ${{ job.workflow_sha }}
+        run: python3 scripts/staticfish.py prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: steps.prepare.outputs.ready == 'true'
+        with:
+          name: staticfish-context-${{ github.job }}-${{ inputs.task }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staticfish/request.json
+          if-no-files-found: error
+          retention-days: 1
+
+  infer:
+    if: needs.prepare.outputs.ready == 'true'
+    needs: prepare
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/staticfish
+      - if: inputs.task != 'evidence'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - if: inputs.task != 'evidence'
+        run: npm install --global @opencode/cli@2.3.0
+      - if: inputs.task != 'evidence' && inputs.tailscale
+        id: tailnet
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          version: 1.104.4
+          sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
+          args: --shields-up
+          use-cache: 'false'
+          log-mode: quiet
+      - env:
+          PROXY_BASE_URL: ${{ secrets.PROXY_BASE_URL }}
+          PROXY_KEY: ${{ secrets.PROXY_KEY }}
+        run: python3 scripts/staticfish.py infer
+      - if: always() && steps.tailnet.outcome == 'success'
+        run: sudo -n tailscale logout
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        id: upload
+        if: inputs.publish && inputs.task != 'shadow' && inputs.task != 'evidence' && inputs.task != 'smoke'
+        with:
+          name: staticfish-result-${{ inputs.task }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/staticfish/result.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: needs.infer.outputs.artifact != ''
+    needs: [prepare, infer]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }},${{ needs.infer.outputs.artifact }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/staticfish
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/staticfish.py plan
+      - if: steps.plan.outputs.write == 'true'
+        id: app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: ${{ steps.plan.outputs.issues }}
+          permission-pull-requests: ${{ steps.plan.outputs.pulls }}
+          permission-contents: ${{ steps.plan.outputs.contents }}
+          permission-statuses: ${{ steps.plan.outputs.statuses }}
+      - if: steps.plan.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_BOT: ${{ steps.app.outputs.app-slug }}[bot]
+        run: python3 scripts/staticfish.py publish

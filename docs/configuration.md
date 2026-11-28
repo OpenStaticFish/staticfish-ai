@@ -1,0 +1,65 @@
+# Configuration
+
+## Workflow tasks
+
+| `task` | Caller trigger | Output when `publish: true` |
+| --- | --- | --- |
+| `review` | `pull_request_target` or `workflow_dispatch` | PR conversation comment; optional `ai-review` and `ai-merge-gate` statuses |
+| `shadow` | `workflow_dispatch` | Actions summary only |
+| `evidence` | `workflow_dispatch` | Actions run/artifact metadata in the summary; no model, proxy, or App required |
+| `triage` | `issues`, type `opened` | Issue comment or skip |
+| `slash` | `issue_comment`, type `created` | Issue/PR conversation reply, or a separate one-file edit PR |
+| `audit` | `schedule` or `workflow_dispatch` | At most one cited, deduplicated issue |
+| `i18n-missing` | `workflow_dispatch` | PR adding missing JSON catalog strings |
+| `i18n-quality` | `workflow_dispatch` | PR correcting existing JSON catalog strings |
+| `smoke` | `workflow_dispatch` | Exact-response connectivity check in the Actions summary |
+
+Pass `task` and `profile` on each call. `publish` defaults to `false`. `runner` defaults to `ubuntu-24.04`; it changes the inference runner only. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. Use each task once per caller workflow run so artifact names are distinct.
+
+## Provider profiles
+
+| `profile` | Provider/model | Settings |
+| --- | --- | --- |
+| `chattybox-review` | `cliproxyapi/gpt-6.1-sol` | Medium reasoning, priority service tier |
+| `chattybox-default` | `cliproxyapi/gpt-6.1-terra` | Proxy defaults |
+| `zigcraft` | `zigcraft/gpt-6.2-sol` | Medium reasoning, `store: false` |
+| `custom` | `proxy/<model>` | Proxy defaults; supply the `model` input |
+
+These names configure OpenCode's request; your proxy must expose the selected model. `evidence` still expects a syntactically valid profile but never uses it.
+
+### Network access
+
+Pass the HTTPS `/v1` endpoint and credential as `PROXY_BASE_URL` and `PROXY_KEY`. For a private Tailscale proxy, pass `tailscale: true`, `TS_CLIENT_ID`, and `TS_AUDIENCE` for a federated identity allowed to join as `tag:ci`. Bind trust to the approved caller repository/default branch and the shared workflow identity (`job_workflow_ref` or `job_workflow_sha` as supported by your identity configuration). Existing trust for a local reusable workflow does not automatically authorize this shared workflow. Restrict the tag to the proxy endpoint.
+
+## Repository policy
+
+All fields below are optional. Split large catalog sets into separate configs if they exceed the bounded context.
+
+```json
+{
+  "review_gate": null,
+  "review_authors": ["staticfish-ai[bot]", "github-actions[bot]"],
+  "triage_min_days": 30,
+  "context_paths": ["README.md", "src"],
+  "slash_edit_paths": ["docs", "src"],
+  "slash_max_hunks": 1,
+  "audit_paths": ["src/cache", "src/renderer"],
+  "audit_label": "automated-audit",
+  "catalogs": {
+    "locales/fr.json": "locales/en.json",
+    "locales/de.json": "locales/en.json"
+  },
+  "prompts": {
+    "review": ".github/prompts/review.md",
+    "audit": ".github/prompts/audit.md"
+  }
+}
+```
+
+- `review_gate: null` is advisory. A number enables statuses and is the minimum confidence; `MERGE` and zero critical, high, and medium findings are also required. See the [gate limitations](architecture.md#current-limitations) before requiring these statuses.
+- `review_authors` lists bots whose previous comments can be used for review history. Include the actual App bot login if it differs from `staticfish-ai[bot]`.
+- `context_paths` supply bounded, lexical-first text excerpts for triage and read-only slash commands. The default is `README.md`.
+- Slash commands accept `/staticfish`, `/oc`, or `/opencode` followed by a request. For edits use `/staticfish edit path/to/file request`. `slash_edit_paths` is empty by default. Hidden files and agent configuration are protected. The target must already exist; on a PR conversation the target must be unchanged on that PR.
+- `audit_paths` rotate weekly. An optional caller dispatch input named `audit_path` can select one of those paths. Create `audit_label` in advance if configured.
+- `catalogs` maps target JSON files to their source-of-truth JSON files. The validator checks supplied key paths, compatible string placeholders, and mode-specific key changes. The model may not complete every translation in one run.
+- `prompts` adds repository-specific Markdown after the shared task prompt. Review `prompts/` in this repo for the base prompts. These additions cannot change the required result contract.
