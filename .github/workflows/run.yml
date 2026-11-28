@@ -69,6 +69,11 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
       - id: prepare
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,7 +84,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr-number }}
           HEAD_SHA: ${{ inputs.head-sha }}
           SHARED_SHA: ${{ job.workflow_sha }}
-        run: python3 scripts/staticfish.py prepare
+        run: bun --no-env-file scripts/staticfish.ts prepare
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
         if: steps.prepare.outputs.ready == 'true'
@@ -105,17 +110,17 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: ${{ runner.temp }}/staticfish
       - if: inputs.task != 'evidence'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: '22'
-          package-manager-cache: false
-      - if: inputs.task != 'evidence'
-        run: npm install --global @opencode/cli@2.3.0
+        run: bun install --global --trust @opencode/cli@2.3.0
       - if: inputs.task != 'evidence' && inputs.tailscale
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
@@ -131,7 +136,7 @@ jobs:
       - env:
           PROXY_BASE_URL: ${{ secrets.PROXY_BASE_URL }}
           PROXY_KEY: ${{ secrets.PROXY_KEY }}
-        run: python3 scripts/staticfish.py infer
+        run: bun --no-env-file scripts/staticfish.ts infer
       - if: always() && steps.tailnet.outcome == 'success'
         run: sudo -n tailscale logout
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -158,6 +163,11 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }},${{ needs.infer.outputs.artifact }}
@@ -166,7 +176,7 @@ jobs:
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/staticfish.py plan
+        run: bun --no-env-file scripts/staticfish.ts plan
       - if: steps.plan.outputs.write == 'true'
         id: app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
@@ -183,4 +193,4 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           APP_BOT: ${{ steps.app.outputs.app-slug }}[bot]
-        run: python3 scripts/staticfish.py publish
+        run: bun --no-env-file scripts/staticfish.ts publish

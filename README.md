@@ -21,3 +21,15 @@ Test generation and visual analysis are planned as optional integrations. Projec
 - [Architecture](docs/architecture.md) — job boundaries, current limitations, and optional integrations.
 
 The docs are plain Markdown with relative links so they can move into a docs site later.
+
+## Development
+
+The runner is TypeScript on Bun. Use the Bun version pinned in [`package.json`](package.json), then run:
+
+```sh
+bun install --frozen-lockfile --ignore-scripts
+bun run typecheck
+bun test
+```
+
+The tests use local fixtures and do not need a proxy or GitHub App.

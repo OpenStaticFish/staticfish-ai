@@ -1,0 +1,154 @@
+import type { Plan, Request } from "./contracts";
+import { GitHub, gh, writePermissions } from "./github";
+import type { Comment, Issue, PullRequest } from "./github";
+import { digest, env, loadJson, output, readRequest, readState, require } from "./runtime";
+import { validate } from "./validate";
+
+const commitMutation = `
+mutation($input: CreateCommitOnBranchInput!) {
+  createCommitOnBranch(input: $input) { commit { oid } }
+}
+`;
+
+function checkCurrent(api: GitHub, request: Request, plan: Plan): void {
+  require(api.repo === request.repo && request.run_id === env("GITHUB_RUN_ID"),
+    "Run context does not match publication target");
+  if (request.head) {
+    require(request.number && request.base, "Missing review target");
+    const pr = api.get<PullRequest>(`/pulls/${request.number}`);
+    require(pr.state === "open" && !pr.draft && pr.head.repo?.full_name === api.repo
+      && pr.base.ref === request.default && pr.base.sha === request.base && pr.head.sha === request.head,
+    "PR revision changed; run again on the current revision");
+  }
+  if (plan.kind === "patch" || plan.kind === "audit") {
+    require(api.head(request.default) === request.revision, "Default branch advanced; run again with current source");
+  }
+  if (request.comment_id) {
+    require(request.actor && writePermissions.has(api.permission(request.actor)),
+      "Requester no longer has write access");
+    const comment = api.get<Comment>(`/issues/comments/${request.comment_id}`);
+    require(comment.user.login === request.actor && digest(comment.body) === request.comment_digest,
+      "Request changed after inference");
+  } else if (plan.kind === "comment") {
+    require(request.number && api.get<Issue>(`/issues/${request.number}`).state === "open", "Issue is closed");
+  }
+}
+
+export function publicationPlan(): void {
+  const request = readRequest();
+  const plan = validate(request, readState("result.json"));
+  if (plan.kind === "skip") return;
+  checkCurrent(new GitHub(env("GITHUB_REPOSITORY")), request, plan);
+  const { kind } = plan;
+  output("write", "true");
+  output("issues", kind === "review" || kind === "comment" || kind === "audit"
+    ? "write" : request.comment_id ? "read" : "");
+  output("pulls", kind === "patch" ? "write" : request.head ? "read" : "");
+  output("contents", kind === "patch" ? "write" : kind === "audit" ? "read" : "");
+  output("statuses", kind === "review" && plan.gate ? "write" : "");
+}
+
+function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string): void {
+  const { number } = request;
+  require(number, "Missing comment target");
+  const key = plan.kind === "review" ? `review:${request.base}:${request.head}`
+    : request.comment_id ? `slash:${request.comment_id}` : `triage:${number}`;
+  const marker = `<!-- staticfish:${key} -->\n`;
+  const path = `/issues/${number}/comments`;
+  const comments = api.list<Comment>(`${path}?per_page=100`);
+  const body = marker + (plan.kind === "review"
+    ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body);
+  const existing = comments.find((item) => item.user.login === bot && item.body.startsWith(marker));
+  if (existing) api.write(`/issues/comments/${existing.id}`, { body }, "PATCH");
+  else api.write(path, { body });
+}
+
+function publishAudit(api: GitHub, request: Request, plan: Extract<Plan, { kind: "audit" }>, bot: string): void {
+  const marker = `<!-- staticfish:audit:${plan.key} -->`;
+  const label = request.config.audit_label;
+  const params = "?state=all&per_page=100" + (label ? `&labels=${encodeURIComponent(label)}` : "");
+  for (const issue of api.list<Issue>(`/issues${params}`)) {
+    if (issue.title.toLowerCase() === plan.title.toLowerCase()
+      || (issue.user.login === bot && issue.body?.includes(marker))) return;
+  }
+  const payload = { title: plan.title, body: `${marker}\n${plan.body}` };
+  if (label) {
+    require(api.maybeGet(`/labels/${encodeURIComponent(label)}`) !== null,
+      "Create the configured audit label before publication");
+  }
+  api.write("/issues", label ? { ...payload, labels: [label] } : payload);
+}
+
+interface Commit {
+  author: { login: string } | null;
+  parents: { sha: string }[];
+  commit: { verification: { verified: boolean }; message: string };
+}
+
+function publishPatch(api: GitHub, request: Request, plan: Extract<Plan, { kind: "patch" }>, bot: string): void {
+  const branch = `staticfish/${request.task}-${plan.key}`;
+  const owner = api.repo.split("/")[0];
+  const marker = `<!-- staticfish:patch:${request.task}:${plan.key} -->`;
+  const search = `/pulls?head=${encodeURIComponent(`${owner}:${branch}`)}&state=all`;
+  const existing = api.get<PullRequest[]>(search);
+  if (existing.length) {
+    const pr = existing[0];
+    require(existing.length === 1 && pr?.body?.startsWith(`${marker}\n`)
+      && pr.base.ref === request.default, "Proposal branch is already in use");
+    return;
+  }
+  const ref = api.maybeGet<{ object: { sha: string } }>(`/git/ref/heads/${branch}`);
+  const parent = request.revision;
+  if (!ref) {
+    api.write("/git/refs", { ref: `refs/heads/${branch}`, sha: parent });
+  } else if (ref.object.sha !== parent) {
+    // Recover only an orphaned commit made by this verified App, on this exact base.
+    const commit = api.get<Commit>(`/commits/${ref.object.sha}`);
+    require(commit.parents.length === 1 && commit.parents[0]?.sha === parent
+      && commit.author?.login === bot && commit.commit.verification.verified
+      && commit.commit.message.endsWith(`\n\n${marker}`), "Proposal branch is already in use");
+  }
+  if (!ref || ref.object.sha === parent) {
+    const additions = Object.entries(plan.changes).map(([path, content]) => ({
+      path, contents: Buffer.from(content).toString("base64"),
+    }));
+    const result = loadJson(gh("graphql", { body: { query: commitMutation, variables: { input: {
+      branch: { repositoryNameWithOwner: api.repo, branchName: branch },
+      expectedHeadOid: parent, fileChanges: { additions },
+      message: { headline: plan.title, body: marker },
+    } } } })!) as { errors?: unknown[]; data?: { createCommitOnBranch?: { commit: { oid: string } } } };
+    require(!result.errors?.length && result.data?.createCommitOnBranch?.commit.oid,
+      "GitHub could not commit the validated proposal");
+  }
+  api.write("/pulls", { head: branch, base: request.default, title: plan.title,
+    body: `${marker}\n${plan.body}\n\nSource revision: \`${parent}\`.` });
+}
+
+export function publish(): void {
+  const request = readRequest();
+  const plan = validate(request, readState("result.json"));
+  const api = new GitHub(env("GITHUB_REPOSITORY"));
+  checkCurrent(api, request, plan);
+  if (plan.kind === "skip") return;
+  const bot = env("APP_BOT");
+  switch (plan.kind) {
+    case "review":
+    case "comment":
+      publishComment(api, request, plan, bot);
+      if (plan.kind === "review" && plan.gate) {
+        checkCurrent(api, request, plan);
+        const statuses = `/statuses/${request.head}`;
+        const target_url = `https://github.com/${api.repo}/actions/runs/${request.run_id}`;
+        api.write(statuses, { context: "ai-review", state: "success", target_url });
+        api.write(statuses, { context: "ai-merge-gate", state: plan.passes ? "success" : "failure", target_url });
+        require(plan.passes, "Published: this revision did not pass the configured AI merge gate");
+      }
+      break;
+    case "audit":
+      publishAudit(api, request, plan, bot);
+      break;
+    case "patch":
+      publishPatch(api, request, plan, bot);
+      break;
+  }
+}

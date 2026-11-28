@@ -1,0 +1,274 @@
+import { readFileSync } from "node:fs";
+import { extname } from "node:path";
+import { contextLimit, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
+import type { Request, Task } from "./contracts";
+import { GitHub, gh, writePermissions } from "./github";
+import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
+import { byteCount, checkedPath, digest, env, InputError, loadJson, output, parse, require, saveState,
+  within } from "./runtime";
+
+const events: Record<Task, string[]> = {
+  review: ["pull_request_target", "workflow_dispatch"],
+  shadow: ["workflow_dispatch"],
+  evidence: ["workflow_dispatch"],
+  triage: ["issues"],
+  slash: ["issue_comment"],
+  audit: ["schedule", "workflow_dispatch"],
+  "i18n-missing": ["workflow_dispatch"],
+  "i18n-quality": ["workflow_dispatch"],
+  smoke: ["workflow_dispatch"],
+};
+const days = 86_400_000;
+
+interface Event {
+  repository: { default_branch: string };
+  action?: string;
+  pull_request?: PullRequest;
+  issue?: Issue;
+  comment?: Comment;
+  inputs?: { audit_path?: string };
+}
+
+function selectPr(api: GitHub, event: Event, baseBranch: string): PullRequest | null {
+  const supplied = event.pull_request;
+  const number = supplied?.number ?? (event.issue?.pull_request ? event.issue.number : Number(process.env.PR_NUMBER ?? 0));
+  require(Number.isSafeInteger(number) && number > 0, "A PR number is required");
+  const pr = api.get<PullRequest>(`/pulls/${number}`);
+  if (pr.draft || pr.state !== "open" || pr.user.login === "dependabot[bot]"
+    || pr.head.repo?.full_name !== api.repo || pr.base.repo?.full_name !== api.repo || pr.base.ref !== baseBranch) {
+    return null;
+  }
+  const expected = supplied?.head.sha || process.env.HEAD_SHA;
+  if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
+    parse(sha, expected, "Manual review requires the exact head SHA");
+  }
+  if ((expected && pr.head.sha !== expected) || (supplied && supplied.base.sha !== pr.base.sha)) {
+    return null;
+  }
+  return pr;
+}
+
+function compact(subject: Subject) {
+  return { title: subject.title.slice(0, 300), body: (subject.body ?? "").slice(0, 10_000) };
+}
+
+function evidenceReport(api: GitHub, body: string) {
+  const repo = api.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp(`https://github\\.com/${repo}/actions/runs/([1-9]\\d{0,19})(?:/artifacts/([1-9]\\d{0,19}))?`, "g");
+  const reports: NonNullable<Request["data"]["evidence"]> = [];
+  const seen = new Set<string>();
+  for (const [, run, artifact] of body.matchAll(pattern)) {
+    if (!run) continue;
+    const key = `${run}/${artifact ?? ""}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const report = { run, artifact: artifact ?? null };
+    try {
+      if (artifact) {
+        const metadata = api.maybeGet<{
+          expired: boolean; name: string; workflow_run?: { id: number; head_sha: string };
+        }>(`/actions/artifacts/${artifact}`);
+        if (metadata && String(metadata.workflow_run?.id) === run && metadata.workflow_run) {
+          reports.push({ ...report, expired: metadata.expired, name: metadata.name,
+            run_head: metadata.workflow_run.head_sha });
+        } else {
+          reports.push({ ...report, access: "unverified" });
+        }
+      } else {
+        const metadata = api.maybeGet<{ status: string; conclusion: string | null; head_sha: string }>(`/actions/runs/${run}`);
+        reports.push(metadata ? { ...report, status: metadata.status, conclusion: metadata.conclusion,
+          run_head: metadata.head_sha } : { ...report, access: "unverified" });
+      }
+    } catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      reports.push({ ...report, access: "unverified" });
+    }
+    if (reports.length === 12) break;
+  }
+  return reports;
+}
+
+function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request["data"] {
+  const { number } = pr;
+  const base = parse(sha, pr.base.sha, "Invalid PR base SHA");
+  const head = parse(sha, pr.head.sha, "Invalid PR head SHA");
+  Object.assign(request, { number, base, head });
+  const data = { ...compact(pr), base, head, evidence: evidenceReport(api, pr.body ?? "") };
+  if (request.task === "evidence") return data;
+
+  const diff = gh(`repos/${api.repo}/compare/${base}...${head}`,
+    { headers: ["Accept: application/vnd.github.diff"] });
+  require(diff && byteCount(diff) <= 150_000, "PR diff is empty or too large");
+  require([...diff.matchAll(/^diff --git /gm)].length === pr.changed_files,
+    "GitHub did not return the entire pinned diff");
+  let inHunk = false;
+  let additions = 0;
+  let deletions = 0;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@ ")) inHunk = true;
+    else if (inHunk && line.startsWith("+")) additions++;
+    else if (inHunk && line.startsWith("-")) deletions++;
+  }
+  require(additions === pr.additions && deletions === pr.deletions,
+    "GitHub diff is truncated or does not match the PR");
+  const authors = new Set(request.config.review_authors ?? ["staticfish-ai[bot]"]);
+  const previousReviews = api.list<Comment>(`/issues/${number}/comments?per_page=100`)
+    .filter((comment) => authors.has(comment.user.login)
+      && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
+    .slice(-2)
+    .map((comment) => comment.body.slice(0, 8000));
+  return { ...data, diff, previous_reviews: previousReviews };
+}
+
+function sourceExcerpt(api: GitHub, tree: Map<string, BlobEntry>, paths: string[]): Record<string, string> {
+  const prefixes = paths.map((path) => checkedPath(path));
+  const entries: [string, string][] = [];
+  const excluded = new Set([".pem", ".key", ".p12", ".pfx"]);
+  let size = 0;
+  for (const path of [...tree.keys()].sort()) {
+    if (entries.length >= 30) break;
+    const entry = tree.get(path)!;
+    if (!prefixes.some((prefix) => within(path, prefix))
+      || path.split("/").some((part) => part.startsWith("."))
+      || excluded.has(extname(path).toLowerCase()) || entry.size > textLimit || size + entry.size > 100_000) {
+      continue;
+    }
+    try {
+      entries.push([path, api.text(entry)]);
+      size += entry.size;
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+    }
+  }
+  return Object.fromEntries(entries);
+}
+
+function slashContext(api: GitHub, event: Event, request: Request, tree: Map<string, BlobEntry>): Request["data"] | null {
+  const { comment, issue } = event;
+  require(comment && issue, "Missing issue comment context");
+  const command = /(?<!\S)\/(?:oc|opencode|staticfish)(?!\S)\s+(.+)/s.exec(comment.body);
+  if (!command?.[1] || comment.user.type !== "User" || !writePermissions.has(api.permission(comment.user.login))) {
+    return null;
+  }
+  const pr = issue.pull_request ? selectPr(api, event, request.default) : null;
+  if (issue.pull_request && !pr) return null;
+  const subject = pr ?? issue;
+  const instruction = command[1].trim();
+  Object.assign(request, { number: subject.number, actor: comment.user.login, comment_id: comment.id,
+    comment_digest: digest(comment.body) });
+  if (pr) Object.assign(request, { head: pr.head.sha, base: pr.base.sha });
+  const data = { ...compact(subject), instruction: instruction.slice(0, 8000) };
+  if (!/^edit(?:\s|$)/.test(instruction)) {
+    return { ...data, files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]) };
+  }
+
+  const edit = /^edit\s+(\S+)\s+(.+)$/s.exec(instruction);
+  require(edit?.[1] && edit[2], "Expected: /staticfish edit PATH INSTRUCTIONS");
+  const path = checkedPath(edit[1], true);
+  require((request.config.slash_edit_paths ?? []).some((root) => within(path, checkedPath(root))),
+    "This path is not enabled for slash edits");
+  const entry = tree.get(path);
+  require(entry, "Slash edits require an existing tracked text file");
+  if (pr) require(api.files(pr.head.sha).get(path)?.sha === entry.sha, "PR already changes this file");
+  request.edit_path = path;
+  return { ...data, path, file: api.text(entry), instruction: edit[2].slice(0, 8000) };
+}
+
+function auditContext(api: GitHub, event: Event, request: Request, tree: Map<string, BlobEntry>): Request["data"] {
+  const paths = (request.config.audit_paths ?? []).map((path) => checkedPath(path));
+  require(paths.length > 0, "Configure audit_paths first");
+  const selected = event.inputs?.audit_path;
+  require(!selected || paths.includes(selected), "Audit path is not configured");
+  // Match the previous rotation, which used a UTC ordinal with 0001-01-01 as day one.
+  const week = Math.floor((Math.floor(Date.now() / days) + 719163) / 7);
+  const target = selected || paths[week % paths.length]!;
+  const files = sourceExcerpt(api, tree, [target]);
+  require(Object.keys(files).length > 0, "No readable audit source files matched the selected path");
+  const related = api.get<Issue[]>("/issues?state=open&per_page=50");
+  return { target, files, open_titles: related.map((item) => item.title) };
+}
+
+function catalogContext(api: GitHub, request: Request, tree: Map<string, BlobEntry>): Request["data"] {
+  const pairs = Object.entries(request.config.catalogs ?? {});
+  require(pairs.length > 0 && pairs.length <= 20, "Configure 1–20 target catalogs first");
+  const sources = new Set(pairs.map(([, source]) => source));
+  const catalogs = Object.fromEntries(pairs.map(([target, source]) => {
+    checkedPath(target, true);
+    checkedPath(source);
+    const targetEntry = tree.get(target);
+    const sourceEntry = tree.get(source);
+    require(!sources.has(target) && target.endsWith(".json") && source.endsWith(".json")
+      && targetEntry && sourceEntry, "Invalid source/target JSON catalog pair");
+    return [target, { before: loadJson(api.text(targetEntry)), source: loadJson(api.text(sourceEntry)) }];
+  }));
+  return parse(requestSchema.shape.data, { catalogs }, "Invalid translation catalogs");
+}
+
+function collect(api: GitHub, event: Event, request: Request, tree: Map<string, BlobEntry>): Request["data"] | null {
+  switch (request.task) {
+    case "review":
+    case "shadow":
+    case "evidence": {
+      const pr = selectPr(api, event, request.default);
+      return pr ? reviewContext(api, request, pr) : null;
+    }
+    case "slash":
+      return event.action === "created" ? slashContext(api, event, request, tree) : null;
+    case "triage": {
+      const issue = event.issue;
+      if (!issue || event.action !== "opened" || issue.state !== "open") return null;
+      if (Date.now() - Date.parse(api.userCreated(issue.user.login)) < (request.config.triage_min_days ?? 30) * days) {
+        return null;
+      }
+      request.number = issue.number;
+      return { ...compact(issue), files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]) };
+    }
+    case "audit":
+      return auditContext(api, event, request, tree);
+    case "i18n-missing":
+    case "i18n-quality":
+      return catalogContext(api, request, tree);
+    case "smoke":
+      return {};
+  }
+}
+
+export function prepare(): void {
+  const task = parse(tasks, env("TASK"), "Unknown task");
+  const profile = parse(profiles, env("PROFILE"), "Unknown model profile");
+  const customModel = process.env.CUSTOM_MODEL ?? "";
+  require(profile === "custom" ? modelId.safeParse(customModel).success : !customModel,
+    "Invalid model for the selected profile");
+  require(events[task].includes(env("GITHUB_EVENT_NAME")), "Task is not supported for this event");
+  const event = loadJson(readFileSync(env("GITHUB_EVENT_PATH"), "utf8")) as Event;
+  const api = new GitHub(env("GITHUB_REPOSITORY"));
+  const baseBranch = event.repository.default_branch;
+  require(env("GITHUB_REF") === `refs/heads/${baseBranch}`, "Run from the repository's trusted default branch");
+  const revision = parse(sha, env("GITHUB_SHA"), "Invalid source revision");
+  const request: Request = {
+    task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
+    shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: null, config: {}, data: {},
+  };
+  if (task !== "smoke") {
+    const tree = api.files(revision);
+    const config = tree.get(checkedPath(env("CONFIG_PATH")));
+    if (config) {
+      request.config = parse(policy, loadJson(api.text(config)), "Invalid repository config");
+      request.config_blob = config.sha;
+    }
+    const data = collect(api, event, request, tree);
+    if (!data) return;
+    request.data = data;
+    const overlay = request.config.prompts?.[task];
+    if (overlay && task !== "evidence") {
+      const entry = tree.get(checkedPath(overlay));
+      require(entry, "Configured Markdown prompt does not exist");
+      request.overlay = api.text(entry, 12_000);
+      request.overlay_blob = entry.sha;
+    }
+  }
+  require(byteCount(JSON.stringify(request)) <= contextLimit, "Request exceeds the context budget");
+  saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));
+  output("ready", "true");
+}

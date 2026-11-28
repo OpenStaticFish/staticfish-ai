@@ -1,0 +1,149 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Request } from "../scripts/contracts";
+import { parsePages } from "../scripts/github";
+import { checkedPath, digest, loadJson } from "../scripts/runtime";
+import { changedCatalog, validate } from "../scripts/validate";
+
+const head = "a".repeat(40);
+const baseRequest: Request = {
+  task: "smoke", profile: "zigcraft", custom_model: "", repo: "test/staticfish", default: "main",
+  revision: head, shared_sha: head, run_id: "1", config: {}, config_blob: null, data: {},
+};
+const cli = join(import.meta.dir, "../scripts/staticfish.ts");
+
+test("review gate stays bound to the exact head and validates the verdict", () => {
+  const request: Request = { ...baseRequest, task: "review", head, config: { review_gate: 80 } };
+  const review = { body: "Ready.", reviewed_sha: head, confidence: 80,
+    recommendation: "MERGE", critical: 0, high: 0, medium: 0 };
+  expect(validate(request, review)).toMatchObject({ passes: true });
+  expect(validate(request, { ...review, confidence: 79 })).toMatchObject({ passes: false });
+  expect(validate(request, { ...review, medium: 1 })).toMatchObject({ passes: false });
+  expect(() => validate(request, { ...review, reviewed_sha: "b".repeat(40) })).toThrow("pinned head");
+  expect(() => validate(request, { ...review, confidence: "100" })).toThrow("Invalid review verdict");
+});
+
+test("duplicate response keys fail, including escaped and nested keys", () => {
+  expect(() => loadJson('{"confidence":100,"confidence":20}')).toThrow("Duplicate JSON keys");
+  expect(() => loadJson('{"result":{"a":1,"\\u0061":2}}')).toThrow("Duplicate JSON keys");
+  expect(loadJson('[{"a":1},{"a":2}]')).toEqual([{ a: 1 }, { a: 2 }]);
+});
+
+test("GitHub pagination reads JSON records without --slurp", () => {
+  expect(parsePages('{"id":1,"body":"line one\\nline two"}\n{"id":2}\n'))
+    .toEqual([{ id: 1, body: "line one\nline two" }, { id: 2 }]);
+  expect(parsePages("")).toEqual([]);
+});
+
+test("catalog modes preserve existing keys and placeholders", () => {
+  const english = { welcome: "Hello {name}", nested: { count: "{count} visits" } };
+  const before = { welcome: "Bonjour {name}" };
+  const after = { ...before, nested: { count: "{count} visites" } };
+  expect(changedCatalog(before, english, after, "i18n-missing")).toBe(true);
+  expect(() => changedCatalog(before, english, { ...after, welcome: "Salut {name}" }, "i18n-missing"))
+    .toThrow("existing translation");
+  expect(() => changedCatalog(before, english, after, "i18n-quality")).toThrow("catalog structure");
+  expect(() => changedCatalog(before, english, { welcome: "Salut {other}" }, "i18n-quality")).toThrow("placeholders");
+});
+
+test("catalog proposals preserve keys that match JavaScript Object properties", () => {
+  const before = { ["__proto__"]: "Bonjour" };
+  const source = { ["__proto__"]: "Hello", constructor: "Constructor" };
+  const path = "locales/fr.json";
+  const request: Request = { ...baseRequest, task: "i18n-missing", data: { catalogs: { [path]: { before, source } } } };
+  const plan = validate(request, { body: "Added translation.", catalogs: {
+    [path]: { ...before, constructor: "Constructeur" },
+  } });
+  expect(plan.kind).toBe("patch");
+  if (plan.kind !== "patch") throw new Error("Expected a patch");
+  expect(loadJson(plan.changes[path]!)).toEqual({ ...before, constructor: "Constructeur" });
+});
+
+test("path rules protect workflows and instructions", () => {
+  for (const path of [".github/workflows/ci.yml", "src/../README.md", "src/AGENTS.md", "/etc/passwd"]) {
+    expect(() => checkedPath(path, true)).toThrow();
+  }
+  expect(checkedPath("src/docs/public.md", true)).toBe("src/docs/public.md");
+});
+
+test("slash edits are one file and one hunk by default", () => {
+  const original = Array.from({ length: 20 }, (_, index) => `line ${index}\n`);
+  const request: Request = {
+    ...baseRequest, task: "slash", edit_path: "docs/example.md", comment_id: 9, data: { file: original.join("") },
+  };
+  const changed = original.slice();
+  changed[1] = "one edit\n";
+  const result = { body: "Changed one line.", content: changed.join("") };
+  const plan = validate(request, result);
+  expect(plan.kind === "patch" && Object.keys(plan.changes)).toEqual(["docs/example.md"]);
+  changed[19] = "another edit\n";
+  expect(() => validate(request, { ...result, content: changed.join("") })).toThrow("number of hunks");
+});
+
+test("smoke invokes OpenCode with the pinned profile, isolated config, and no GitHub credentials", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-test-"));
+  try {
+    const work = join(directory, "staticfish");
+    mkdirSync(work);
+    writeFileSync(join(work, "request.json"), JSON.stringify(baseRequest));
+    writeFileSync(join(directory, "opencode"), `#!/bin/sh
+test -n "$PROXY_KEY" && test -z "$GH_TOKEN" && test -z "$APP_PRIVATE_KEY" || exit 1
+test -f "$XDG_CONFIG_HOME/opencode/opencode.json" || exit 1
+test "$4" = --model && test "$5" = zigcraft/gpt-6.2-sol || exit 1
+read -r prompt
+test "$prompt" = 'Reply with exactly STATICFISH_PROXY_OK' || exit 1
+printf 'STATICFISH_PROXY_OK\\n'
+`, { mode: 0o700 });
+    const summary = join(directory, "summary");
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", cli, "infer"], {
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+        GITHUB_STEP_SUMMARY: summary, PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key",
+        GH_TOKEN: "fixture-github-token", APP_PRIVATE_KEY: "fixture-app-key" },
+      stderr: "pipe",
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(summary, "utf8")).toContain("zigcraft/gpt-6.2-sol");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("slash edit publication planning rejects a stale base and requests only the permissions it needs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-plan-"));
+  try {
+    const work = join(directory, "staticfish");
+    const output = join(directory, "outputs");
+    const comment = "/staticfish edit docs/example.md Change the greeting";
+    const request: Request = {
+      ...baseRequest, task: "slash", number: 4, comment_id: 5, actor: "maintainer",
+      comment_digest: digest(comment), edit_path: "docs/example.md", data: { file: "Hello!\n" },
+    };
+    mkdirSync(work);
+    writeFileSync(join(work, "request.json"), JSON.stringify(request));
+    writeFileSync(join(work, "result.json"), JSON.stringify({ body: "Changed greeting.", content: "Hi!\n" }));
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$2" in
+  */git/ref/heads/main) printf '{"object":{"sha":"%s"}}\\n' "$FIXTURE_HEAD" ;;
+  */collaborators/maintainer/permission) printf '{"permission":"write"}\\n' ;;
+  */issues/comments/5) printf '%s\\n' '${JSON.stringify({ user: { login: "maintainer" }, body: comment })}' ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: request.repo, GITHUB_RUN_ID: request.run_id, GITHUB_OUTPUT: output };
+    const command = [process.execPath, "--no-env-file", cli, "plan"];
+    const stale = Bun.spawnSync(command, { env: { ...env, FIXTURE_HEAD: "b".repeat(40) }, stderr: "pipe" });
+    expect(stale.exitCode).toBe(1);
+    expect(stale.stderr.toString()).toContain("Default branch advanced");
+    expect(Bun.file(output).size).toBe(0);
+    const current = Bun.spawnSync(command, { env: { ...env, FIXTURE_HEAD: head }, stderr: "pipe" });
+    expect(current.stderr.toString()).toBe("");
+    expect(current.exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("write=true\nissues=read\npulls=write\ncontents=write\nstatuses=\n");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
