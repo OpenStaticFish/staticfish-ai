@@ -43,9 +43,9 @@ jobs:
       task: ${{ inputs.task }}
       profile: ${{ inputs.profile }}
       model: ${{ inputs.model }}
-      pr-number: ${{ inputs.pr_number || 0 }}
+      pr-number: ${{ fromJSON(format('{0}', inputs.pr_number || 0)) }}
       head-sha: ${{ inputs.head_sha }}
-      publish: ${{ inputs.task == 'review' && inputs.publish }}
+      publish: ${{ inputs.task == 'review' && format('{0}', inputs.publish) == 'true' }}
       tailscale: true
     secrets:
       PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}

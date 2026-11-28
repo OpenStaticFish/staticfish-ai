@@ -63,7 +63,7 @@ jobs:
       task: review
       profile: custom
       model: YOUR_RESPONSES_MODEL
-      pr-number: ${{ inputs.pr_number }}
+      pr-number: ${{ fromJSON(format('{0}', inputs.pr_number)) }}
       head-sha: ${{ inputs.head_sha }}
     secrets:
       PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}
