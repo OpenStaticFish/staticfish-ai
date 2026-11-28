@@ -1,0 +1,56 @@
+name: StaticFish AI pilot
+
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        description: Pilot operation
+        type: choice
+        options: [evidence, smoke, review]
+        default: evidence
+      profile:
+        description: Private proxy model profile
+        type: choice
+        options: [chattybox-default, chattybox-review, zigcraft, custom]
+        default: chattybox-default
+      model:
+        description: Model ID when profile is custom
+        type: string
+      pr_number:
+        description: Open same-repository PR for evidence or review
+        type: number
+      head_sha:
+        description: Exact PR head SHA for evidence or review
+        type: string
+      publish:
+        description: Post the review using the StaticFish AI App
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  pilot:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: ./.github/workflows/run.yml
+    with:
+      task: ${{ inputs.task }}
+      profile: ${{ inputs.profile }}
+      model: ${{ inputs.model }}
+      pr-number: ${{ inputs.pr_number || 0 }}
+      head-sha: ${{ inputs.head_sha }}
+      publish: ${{ inputs.task == 'review' && inputs.publish }}
+      tailscale: true
+    secrets:
+      PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}
+      PROXY_KEY: ${{ secrets.STATICFISH_PROXY_KEY }}
+      TS_CLIENT_ID: ${{ secrets.STATICFISH_TS_CLIENT_ID }}
+      TS_AUDIENCE: ${{ secrets.STATICFISH_TS_AUDIENCE }}
+      APP_ID: ${{ vars.STATICFISH_APP_ID || secrets.STATICFISH_APP_ID }}
+      APP_PRIVATE_KEY: ${{ secrets.STATICFISH_APP_PRIVATE_KEY }}

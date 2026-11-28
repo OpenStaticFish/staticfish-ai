@@ -2,6 +2,12 @@
 
 Start in a test repository. You can exercise inference before installing a GitHub App or enabling publication.
 
+## Pilot in this repository
+
+The **StaticFish AI pilot** workflow is manual and runs from `main`. `evidence` verifies GitHub context collection and the reusable workflow without proxy credentials. Supply a same-repository PR number and its exact head SHA. The `smoke` and `review` tasks join the private tailnet; configure `STATICFISH_PROXY_URL`, `STATICFISH_PROXY_KEY`, `STATICFISH_TS_CLIENT_ID`, and `STATICFISH_TS_AUDIENCE` in this repository first. Review is a dry run unless you explicitly select `publish` and configure the [GitHub App](github-app.md).
+
+Authorize this caller separately in Tailscale. Its trusted caller is `OpenStaticFish/staticfish-ai` on `refs/heads/main`; its reusable workflow is `.github/workflows/run.yml`. Reuse neither another repository's publishing token nor its repo-bound Tailscale identity.
+
 ## 1. Run proxy smoke
 
 Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch. Replace `FULL_COMMIT_SHA` with the reviewed commit from [StaticFish AI](https://github.com/OpenStaticFish/staticfish-ai/commits/main).
