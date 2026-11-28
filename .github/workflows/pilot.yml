@@ -12,7 +12,7 @@ on:
         description: Private proxy model profile
         type: choice
         options: [chattybox-default, chattybox-review, zigcraft, custom]
-        default: chattybox-default
+        default: zigcraft
       model:
         description: Model ID when profile is custom
         type: string
