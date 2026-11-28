@@ -29,7 +29,11 @@ These names configure OpenCode's request; your proxy must expose the selected mo
 
 ### Network access
 
-Pass the HTTPS `/v1` endpoint and credential as `PROXY_BASE_URL` and `PROXY_KEY`. For a private Tailscale proxy, pass `tailscale: true`, `TS_CLIENT_ID`, and `TS_AUDIENCE` for a federated identity allowed to join as `tag:ci`. Bind trust to the approved caller repository/default branch and the shared workflow identity (`job_workflow_ref` or `job_workflow_sha` as supported by your identity configuration). Existing trust for a local reusable workflow does not automatically authorize this shared workflow. Restrict the tag to the proxy endpoint.
+Pass the HTTPS `/v1` endpoint and credential as `PROXY_BASE_URL` and `PROXY_KEY`. Each caller supplies its own endpoint and key. For a shared proxy, issue a separate client key per repository so you can revoke one without disrupting the others. Repositories with their own reachable Responses-compatible proxy can leave `tailscale` disabled.
+
+A tailnet-only proxy uses two separate credentials: **Tailscale OIDC** gets the GitHub runner onto the network; the **proxy API key** authorizes requests to the model endpoint. The key does not make a private endpoint reachable from outside the tailnet.
+
+For a private Tailscale proxy, pass `tailscale: true`, `TS_CLIENT_ID`, and `TS_AUDIENCE` for a federated identity allowed to join as `tag:ci`. Bind trust to the approved caller repository/default branch and the shared workflow identity (`job_workflow_ref` or `job_workflow_sha` as supported by your identity configuration). Existing trust for a local reusable workflow does not automatically authorize this shared workflow. Restrict the tag to the proxy endpoint.
 
 ## Repository policy
 
