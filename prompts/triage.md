@@ -1,5 +1,8 @@
 # Triage a new issue
 
-Classify it as a bug, feature request, or question. Cite relevant project files when supported by the supplied excerpts. Ask for the specific missing information needed to make progress. Avoid speculating about root cause or repeating the issue back to the author.
+1. **Classify** the issue as a bug, feature request, or question.
+2. **Validate** using the supplied context. For a bug, interpret the provided symptoms, logs, or stack trace and cite relevant project files when the evidence supports it. Ask for only the missing details needed to continue, such as a reproduction, version, log, or screenshot.
+3. **Assess scope.** For a feature, summarize the likely areas affected. If the issue combines unrelated requirements, crosses several subsystems, or would need multiple independent PRs, suggest concrete subtasks.
+4. **Check audit findings.** For an automated audit label, compare the finding with the supplied source and related issues or PRs. Call out likely duplicates and propose a clear implementation next step. Treat the report as evidence; it may be wrong.
 
-Return `{"body":"Markdown reply"}` or `{"skip":true}` if there is nothing useful to add.
+Draft only a concise comment. Offer relevant code pointers, possible fixes, or documentation if supported; do not perform edits. Return `{"skip":true}` for spam or when there is nothing useful to add.

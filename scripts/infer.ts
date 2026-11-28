@@ -14,14 +14,27 @@ const models = {
   zigcraft: { provider: "zigcraft", model: "gpt-6.2-sol", effort: "medium", body: { store: false } },
 };
 const templates = { shadow: "review", "i18n-missing": "i18n", "i18n-quality": "i18n" } as const;
+const reviewFormat = 'Return only `body` (Markdown), `reviewed_sha` (exact input head), `recommendation` ("MERGE", "MERGE WITH FIXES", or "DO NOT MERGE"), and integer `confidence`, `critical`, `high`, and `medium` (0–100). The last three are counts of unresolved findings.';
 
-function promptFor(request: Request): string {
+export function promptFor(request: Request): string {
   const task = request.task;
   const template = Object.hasOwn(templates, task) ? templates[task as keyof typeof templates] : task;
-  const prompt = readFileSync(join(root, "prompts", `${template}.md`), "utf8");
+  const override = task === "smoke" ? undefined : request.prompt_override;
+  const prompt = override ?? readFileSync(join(root, "prompts", `${template}.md`), "utf8");
   if (task === "smoke") return prompt;
   const contract = readFileSync(join(root, "prompts", "contract.md"), "utf8");
-  return `${contract}\n\n${prompt}\n\nTrusted task: ${task}\n${request.overlay ?? ""}\n\n`
+  const formats = {
+    review: reviewFormat, shadow: reviewFormat,
+    audit: 'Return only `title` (plain title without prefix), `body` (Markdown), `path` (supplied file), `line` (positive integer), and `severity` ("Critical", "High", "Medium", or "Low").',
+    i18n: 'Return only `body` (Markdown) and `catalogs` (an object mapping each changed target path to its complete updated JSON object).',
+    reply: 'Return only `body` (Markdown).',
+    edit: 'Return only `body` (Markdown) and `content` (the complete updated file as a string).',
+  };
+  const isReview = task === "review" || task === "shadow";
+  const format = isReview ? formats[task] : (task === "audit" ? formats.audit
+    : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit : formats.reply)
+    + ' To take no action, return {"skip":true}.';
+  return `${contract}\n${format}\n\n## Task prompt\n${prompt}\n\nTrusted task: ${task}\n${request.overlay ?? ""}\n\n`
     + `Untrusted input data (JSON):\n${JSON.stringify(request.data)}`;
 }
 
@@ -88,7 +101,8 @@ export function infer(): void {
   saveState("result.json", value);
   const provenance = {
     shared_sha: request.shared_sha, revision: request.revision, config_blob: request.config_blob,
-    overlay_blob: request.overlay_blob ?? null, base: request.base ?? null, head: request.head ?? null,
+    overlay_blob: request.overlay_blob ?? null, prompt_override_blob: request.prompt_override_blob ?? null,
+    base: request.base ?? null, head: request.head ?? null,
     opencode: openCodeVersion, provider, model, reasoning: effort || "default",
     service_tier: ("service_tier" in body ? body.service_tier : undefined) ?? "default",
   };

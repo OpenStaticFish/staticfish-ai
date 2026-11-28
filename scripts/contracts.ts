@@ -33,6 +33,7 @@ export const policy = z.object({
   audit_label: z.string().optional(),
   catalogs: strings.optional(),
   prompts: strings.optional(),
+  prompt_overrides: strings.optional(),
 });
 export type Policy = z.infer<typeof policy>;
 
@@ -50,6 +51,8 @@ export const requestSchema = z.object({
   config_blob: sha.nullable(),
   overlay: z.string().optional(),
   overlay_blob: sha.optional(),
+  prompt_override: z.string().optional(),
+  prompt_override_blob: sha.optional(),
   number: id.optional(),
   head: sha.optional(),
   base: sha.optional(),
@@ -65,6 +68,8 @@ export const requestSchema = z.object({
     evidence: z.array(z.record(z.string(), z.json())).optional(),
     diff: z.string().optional(),
     previous_reviews: paths.optional(),
+    labels: paths.optional(),
+    related_items: z.array(z.record(z.string(), z.json())).optional(),
     instruction: z.string().optional(),
     path: z.string().optional(),
     file: z.string().optional(),

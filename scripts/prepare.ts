@@ -52,6 +52,18 @@ function compact(subject: Subject) {
   return { title: subject.title.slice(0, 300), body: (subject.body ?? "").slice(0, 10_000) };
 }
 
+function relatedIssues(api: GitHub, body: string): NonNullable<Request["data"]["related_items"]> {
+  const repo = api.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const closing = new RegExp(`\\b(?:close[sd]?|fix(?:es|ed)?|resolve[sd]?)\\s+(?:#|${repo}#|https://github\\.com/${repo}/issues/)([1-9]\\d{0,9})(?!\\d)`, "gi");
+  const numbers = [...new Set(Array.from(body.matchAll(closing), (match) => match[1]!))].slice(0, 8);
+  return numbers.map((number): NonNullable<Request["data"]["related_items"]>[number] => {
+    const issue = api.maybeGet<Issue>(`/issues/${number}`);
+    if (!issue || issue.pull_request) return { number: Number(number), access: "unverified" };
+    return { number: Number(number), state: issue.state, title: issue.title.slice(0, 300),
+      body: (issue.body ?? "").slice(0, 4000) };
+  });
+}
+
 function evidenceReport(api: GitHub, body: string) {
   const repo = api.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`https://github\\.com/${repo}/actions/runs/([1-9]\\d{0,19})(?:/artifacts/([1-9]\\d{0,19}))?`, "g");
@@ -118,7 +130,9 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
     .map((comment) => comment.body.slice(0, 8000));
-  return { ...data, diff, previous_reviews: previousReviews };
+  return { ...data, diff, previous_reviews: previousReviews,
+    labels: pr.labels?.map((label) => label.name),
+    related_items: relatedIssues(api, pr.body ?? "") };
 }
 
 function sourceExcerpt(api: GitHub, tree: Map<string, BlobEntry>, paths: string[]): Record<string, string> {
@@ -186,7 +200,9 @@ function auditContext(api: GitHub, event: Event, request: Request, tree: Map<str
   const files = sourceExcerpt(api, tree, [target]);
   require(Object.keys(files).length > 0, "No readable audit source files matched the selected path");
   const related = api.get<Issue[]>("/issues?state=open&per_page=50");
-  return { target, files, open_titles: related.map((item) => item.title) };
+  return { target, files, open_titles: related.map((item) => item.title),
+    related_items: related.map(({ number, title, pull_request }) =>
+      ({ number, title, type: pull_request ? "pull request" : "issue" })) };
 }
 
 function catalogContext(api: GitHub, request: Request, tree: Map<string, BlobEntry>): Request["data"] {
@@ -222,7 +238,12 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
         return null;
       }
       request.number = issue.number;
-      return { ...compact(issue), files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]) };
+      const labels = issue.labels?.map((label) => label.name) ?? [];
+      const related = labels.includes(request.config.audit_label ?? "automated-audit")
+        ? api.get<Issue[]>("/issues?state=open&per_page=50") : [];
+      return { ...compact(issue), labels, files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]),
+        related_items: related.filter(({ number }) => number !== issue.number)
+          .map(({ number, title, pull_request }) => ({ number, title, type: pull_request ? "pull request" : "issue" })) };
     }
     case "audit":
       return auditContext(api, event, request, tree);
@@ -266,6 +287,14 @@ export function prepare(): void {
       require(entry, "Configured Markdown prompt does not exist");
       request.overlay = api.text(entry, 12_000);
       request.overlay_blob = entry.sha;
+    }
+    const override = request.config.prompt_overrides?.[task];
+    if (override && task !== "evidence") {
+      const entry = tree.get(checkedPath(override));
+      require(entry, "Configured Markdown prompt override does not exist");
+      request.prompt_override = api.text(entry, 16_000);
+      require(request.prompt_override.trim(), "Configured Markdown prompt override is empty");
+      request.prompt_override_blob = entry.sha;
     }
   }
   require(byteCount(JSON.stringify(request)) <= contextLimit, "Request exceeds the context budget");

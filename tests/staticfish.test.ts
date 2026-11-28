@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
+import { promptFor } from "../scripts/infer";
 import { checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, validate } from "../scripts/validate";
 
@@ -13,6 +14,19 @@ const baseRequest: Request = {
   revision: head, shared_sha: head, run_id: "1", config: {}, config_blob: null, data: {},
 };
 const cli = join(import.meta.dir, "../scripts/staticfish.ts");
+
+test("prompt override replaces the task template but preserves the response contract and overlay", () => {
+  const review: Request = { ...baseRequest, task: "review", head };
+  expect(promptFor(review)).toContain("SOLID principles");
+  const custom = promptFor({ ...review, prompt_override: "Review semantic compatibility.",
+    overlay: "Consider existing extensions." });
+  expect(custom).not.toContain("SOLID principles");
+  expect(custom).toContain("Review semantic compatibility.");
+  expect(custom).toContain("Consider existing extensions.");
+  expect(custom).toContain("`reviewed_sha` (exact input head)");
+  expect(custom).toContain("Untrusted input data (JSON)");
+  expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
+});
 
 test("review gate stays bound to the exact head and validates the verdict", () => {
   const request: Request = { ...baseRequest, task: "review", head, config: { review_gate: 80 } };

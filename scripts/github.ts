@@ -12,6 +12,7 @@ export interface Subject {
   body: string | null;
   state: string;
   user: Actor;
+  labels?: { name: string }[];
 }
 
 export interface Issue extends Subject {
