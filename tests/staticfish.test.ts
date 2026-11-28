@@ -147,3 +147,32 @@ esac
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("advisory PR publication requests pull-request write access", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-pr-plan-"));
+  try {
+    const work = join(directory, "staticfish");
+    const output = join(directory, "outputs");
+    const request: Request = { ...baseRequest, task: "review", number: 2, base: head, head };
+    mkdirSync(work);
+    writeFileSync(join(work, "request.json"), JSON.stringify(request));
+    writeFileSync(join(work, "result.json"), JSON.stringify({ body: "Ready.", reviewed_sha: head,
+      recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
+    const pr = { state: "open", draft: false, head: { sha: head, repo: { full_name: request.repo } },
+      base: { ref: request.default, sha: head } };
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+test "$2" = repos/test/staticfish/pulls/2 || exit 1
+printf '%s\\n' '${JSON.stringify(pr)}'
+`, { mode: 0o700 });
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", cli, "plan"], {
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+        GITHUB_REPOSITORY: request.repo, GITHUB_RUN_ID: request.run_id, GITHUB_OUTPUT: output },
+      stderr: "pipe",
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("write=true\nissues=\npulls=write\ncontents=\nstatuses=\n");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

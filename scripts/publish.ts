@@ -41,9 +41,11 @@ export function publicationPlan(): void {
   checkCurrent(new GitHub(env("GITHUB_REPOSITORY")), request, plan);
   const { kind } = plan;
   output("write", "true");
-  output("issues", kind === "review" || kind === "comment" || kind === "audit"
+  const commentsOnPr = Boolean(request.head) && (kind === "review" || kind === "comment");
+  output("issues", kind === "audit" || (kind === "comment" && !commentsOnPr)
     ? "write" : request.comment_id ? "read" : "");
-  output("pulls", kind === "patch" ? "write" : request.head ? "read" : "");
+  // GitHub treats conversation comments on a PR as pull request writes for App tokens.
+  output("pulls", kind === "patch" || commentsOnPr ? "write" : "");
   output("contents", kind === "patch" ? "write" : kind === "audit" ? "read" : "");
   output("statuses", kind === "review" && plan.gate ? "write" : "");
 }

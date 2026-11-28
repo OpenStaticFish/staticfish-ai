@@ -8,8 +8,8 @@ Enable permissions for the tasks you plan to publish. The workflow requests a na
 
 | Permission | Access | Used for |
 | --- | --- | --- |
-| Issues | Read and write | Issue/PR conversation comments, audit issues |
-| Pull requests | Read and write | Verify PR state and open automation PRs; read suffices for advisory review |
+| Issues | Read and write | Issue comments and audit issues; read is used to recheck slash requests |
+| Pull requests | Read and write | Verify PR state, publish PR conversation comments, and open automation PRs |
 | Contents | Read and write | Read the pinned base and create validated proposal branches; read suffices for audit |
 | Commit statuses | Read and write | Optional report and merge-gate commit statuses |
 | Metadata | Read | GitHub grants this automatically |
