@@ -27,7 +27,7 @@ Use `secrets.STATICFISH_APP_ID` instead if you stored it as a secret. Proxy smok
 
 ## Verify the bot identity
 
-1. Start with advisory PR review in a disposable repository. Confirm the published comment comes from the App's `[bot]` login.
+1. Start with advisory review on an open, same-repository test PR. Run the pilot with `task: review`, the PR number and its exact head SHA, and `publish: true`. Confirm the published comment comes from the App's `[bot]` login and names the reviewed SHA.
 2. Test an authorized edit with a disposable source file. Confirm the separate proposal PR triggers CI under the repository's existing rules.
 3. Before migrating legacy reviewers, list both bot logins under `review_authors` so prior context is still visible.
 4. Before moving any required status, verify its exact status name and expected source in the ruleset; exercise malformed, stale, and failed runs as well as successful runs.
