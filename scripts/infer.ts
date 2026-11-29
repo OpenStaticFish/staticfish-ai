@@ -34,7 +34,8 @@ export function promptFor(request: Request): string {
   const format = isReview ? formats[task] : (task === "audit" ? formats.audit
     : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit : formats.reply)
     + ' To take no action, return {"skip":true}.';
-  return `${contract}\n${format}\n\n## Task prompt\n${prompt}\n\nTrusted task: ${task}\n${request.overlay ?? ""}\n\n`
+  const prNumber = isReview && request.number ? `\nReviewed PR: #${request.number}` : "";
+  return `${contract}\n${format}\n\n## Task prompt\n${prompt}\n\nTrusted task: ${task}${prNumber}\n${request.overlay ?? ""}\n\n`
     + `Untrusted input data (JSON):\n${JSON.stringify(request.data)}`;
 }
 

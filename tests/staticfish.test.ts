@@ -16,11 +16,14 @@ const baseRequest: Request = {
 const cli = join(import.meta.dir, "../scripts/staticfish.ts");
 
 test("prompt override replaces the task template but preserves the response contract and overlay", () => {
-  const review: Request = { ...baseRequest, task: "review", head };
-  expect(promptFor(review)).toContain("SOLID principles");
+  const review: Request = { ...baseRequest, task: "review", number: 1004, head };
+  const defaultReview = promptFor(review);
+  expect(defaultReview).toContain("## 📊 SOLID Principles Score");
+  expect(defaultReview).toContain("Reviewed PR: #1004");
+  expect(promptFor({ ...review, task: "shadow" })).toContain("Reviewed PR: #1004");
   const custom = promptFor({ ...review, prompt_override: "Review semantic compatibility.",
     overlay: "Consider existing extensions." });
-  expect(custom).not.toContain("SOLID principles");
+  expect(custom).not.toContain("SOLID Principles Score");
   expect(custom).toContain("Review semantic compatibility.");
   expect(custom).toContain("Consider existing extensions.");
   expect(custom).toContain("`reviewed_sha` (exact input head)");
