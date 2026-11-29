@@ -56,8 +56,20 @@ function validateReview(request: Request, result: unknown): Plan {
     parse(answerSchemas.review, result, "Invalid review verdict");
   require(reviewed_sha === request.head, "Review response does not match the pinned head");
   const gate = request.config.review_gate;
+  let markdown = display(body, textLimit);
+  if (request.config.review_verdict_json) {
+    const verdict = {
+      reviewed_sha,
+      critical_issues: critical,
+      high_priority_issues: high,
+      medium_priority_issues: medium,
+      overall_confidence_score: confidence,
+      recommendation,
+    };
+    markdown = `${markdown.trimEnd()}\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\``;
+  }
   return {
-    kind: "review", body: display(body, 24_000), gate: gate != null,
+    kind: "review", body: markdown, gate: gate != null,
     passes: recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0),
   };
 }

@@ -24,6 +24,7 @@ const catalog = z.custom<Record<string, JsonValue>>((value) =>
 
 export const policy = z.object({
   review_gate: percentage.nullish(),
+  review_verdict_json: z.boolean().optional(),
   review_authors: paths.optional(),
   triage_min_days: z.number().int().min(0).max(3650).optional(),
   context_paths: paths.optional(),
