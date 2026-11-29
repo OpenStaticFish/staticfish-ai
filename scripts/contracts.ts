@@ -57,6 +57,7 @@ export const requestSchema = z.object({
   number: id.optional(),
   head: sha.optional(),
   base: sha.optional(),
+  base_ref: z.string().min(1).optional(),
   actor: z.string().optional(),
   comment_id: id.optional(),
   comment_digest: z.string().optional(),

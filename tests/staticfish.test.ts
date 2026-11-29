@@ -182,18 +182,60 @@ esac
   }
 });
 
-test("advisory PR publication requests pull-request write access", () => {
+test.each(["workflow_dispatch", "pull_request_target"])("default-branch %s can opt into another PR target", (eventName) => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-pr-prepare-"));
+  try {
+    const event = join(directory, "event.json");
+    const output = join(directory, "outputs");
+    const branch = { ref: "release/next", sha: "b".repeat(40), repo: { full_name: baseRequest.repo } };
+    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer" },
+      changed_files: 1, additions: 0, deletions: 0,
+      head: { ...branch, ref: "feature", sha: head }, base: branch };
+    const automatic = eventName === "pull_request_target";
+    writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" },
+      pull_request: automatic ? pr : undefined }));
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$2" in
+  */git/trees/*) printf '{"tree":[]}\\n' ;;
+  */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
+  */compare/*) printf 'diff --git a/old b/new\\n' ;;
+  */issues/2/comments*) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: output,
+      TASK: automatic ? "review" : "evidence", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json",
+      GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: event, GITHUB_REF: "refs/heads/main",
+      GITHUB_SHA: head, SHARED_SHA: head, PR_NUMBER: "2", HEAD_SHA: head };
+    const command = [process.execPath, "--no-env-file", cli, "prepare"];
+    const disabled = Bun.spawnSync(command, { env: { ...env, REVIEW_ALL_BASE_BRANCHES: "false" }, stderr: "pipe" });
+    expect(disabled.stderr.toString()).toBe("");
+    expect(disabled.exitCode).toBe(0);
+    expect(Bun.file(output).size).toBe(0);
+    const enabled = Bun.spawnSync(command, { env: { ...env, REVIEW_ALL_BASE_BRANCHES: "true" }, stderr: "pipe" });
+    expect(enabled.stderr.toString()).toBe("");
+    expect(enabled.exitCode).toBe(0);
+    expect(readFileSync(output, "utf8")).toBe("ready=true\n");
+    const request = JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8"));
+    expect(request).toMatchObject({ base_ref: branch.ref, base: branch.sha, default: "main", head });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each([undefined, "release/next"])("advisory PR publication checks the target (%s)", (baseRef) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-pr-plan-"));
   try {
     const work = join(directory, "staticfish");
     const output = join(directory, "outputs");
-    const request: Request = { ...baseRequest, task: "review", number: 2, base: head, head };
+    const request: Request = { ...baseRequest, task: "review", number: 2, base: head, head, base_ref: baseRef };
     mkdirSync(work);
     writeFileSync(join(work, "request.json"), JSON.stringify(request));
     writeFileSync(join(work, "result.json"), JSON.stringify({ body: "Ready.", reviewed_sha: head,
       recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
     const pr = { state: "open", draft: false, head: { sha: head, repo: { full_name: request.repo } },
-      base: { ref: request.default, sha: head } };
+      base: { ref: baseRef ?? request.default, sha: head } };
     writeFileSync(join(directory, "gh"), `#!/bin/sh
 test "$2" = repos/test/staticfish/pulls/2 || exit 1
 printf '%s\\n' '${JSON.stringify(pr)}'

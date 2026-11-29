@@ -29,20 +29,22 @@ interface Event {
   inputs?: { audit_path?: string };
 }
 
-function selectPr(api: GitHub, event: Event, baseBranch: string): PullRequest | null {
+function selectPr(api: GitHub, event: Event, baseBranch: string | null): PullRequest | null {
   const supplied = event.pull_request;
   const number = supplied?.number ?? (event.issue?.pull_request ? event.issue.number : Number(process.env.PR_NUMBER ?? 0));
   require(Number.isSafeInteger(number) && number > 0, "A PR number is required");
   const pr = api.get<PullRequest>(`/pulls/${number}`);
   if (pr.draft || pr.state !== "open" || pr.user.login === "dependabot[bot]"
-    || pr.head.repo?.full_name !== api.repo || pr.base.repo?.full_name !== api.repo || pr.base.ref !== baseBranch) {
+    || pr.head.repo?.full_name !== api.repo || pr.base.repo?.full_name !== api.repo
+    || (baseBranch !== null && pr.base.ref !== baseBranch)) {
     return null;
   }
   const expected = supplied?.head.sha || process.env.HEAD_SHA;
   if (process.env.GITHUB_EVENT_NAME === "workflow_dispatch") {
     parse(sha, expected, "Manual review requires the exact head SHA");
   }
-  if ((expected && pr.head.sha !== expected) || (supplied && supplied.base.sha !== pr.base.sha)) {
+  if ((expected && pr.head.sha !== expected)
+    || (supplied && (supplied.base.sha !== pr.base.sha || supplied.base.ref !== pr.base.ref))) {
     return null;
   }
   return pr;
@@ -104,7 +106,7 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
   const { number } = pr;
   const base = parse(sha, pr.base.sha, "Invalid PR base SHA");
   const head = parse(sha, pr.head.sha, "Invalid PR head SHA");
-  Object.assign(request, { number, base, head });
+  Object.assign(request, { number, base, head, base_ref: pr.base.ref });
   const data = { ...compact(pr), base, head, evidence: evidenceReport(api, pr.body ?? "") };
   if (request.task === "evidence") return data;
 
@@ -226,7 +228,8 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
     case "review":
     case "shadow":
     case "evidence": {
-      const pr = selectPr(api, event, request.default);
+      const allowAnyBase = request.task !== "shadow" && process.env.REVIEW_ALL_BASE_BRANCHES === "true";
+      const pr = selectPr(api, event, allowAnyBase ? null : request.default);
       return pr ? reviewContext(api, request, pr) : null;
     }
     case "slash":

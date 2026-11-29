@@ -17,7 +17,8 @@ function checkCurrent(api: GitHub, request: Request, plan: Plan): void {
     require(request.number && request.base, "Missing review target");
     const pr = api.get<PullRequest>(`/pulls/${request.number}`);
     require(pr.state === "open" && !pr.draft && pr.head.repo?.full_name === api.repo
-      && pr.base.ref === request.default && pr.base.sha === request.base && pr.head.sha === request.head,
+      && pr.base.ref === (request.base_ref ?? request.default)
+      && pr.base.sha === request.base && pr.head.sha === request.head,
     "PR revision changed; run again on the current revision");
   }
   if (plan.kind === "patch" || plan.kind === "audit") {
