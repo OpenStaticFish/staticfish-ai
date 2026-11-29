@@ -42,6 +42,7 @@ All fields below are optional. Split large catalog sets into separate configs if
 ```json
 {
   "review_gate": null,
+  "review_verdict_json": false,
   "review_authors": ["staticfish-ai[bot]", "github-actions[bot]"],
   "triage_min_days": 30,
   "context_paths": ["README.md", "src"],
@@ -64,6 +65,7 @@ All fields below are optional. Split large catalog sets into separate configs if
 ```
 
 - `review_gate: null` is advisory. A number enables statuses and is the minimum confidence; `MERGE` and zero critical, high, and medium findings are also required. See the [gate limitations](architecture.md#current-limitations) before requiring these statuses.
+- `review_verdict_json: true` appends a **Machine Readable Verdict** JSON block to the end of the review. It uses the validated `reviewed_sha`, issue counts (`critical_issues`, `high_priority_issues`, `medium_priority_issues`), `overall_confidence_score`, and `recommendation`. It defaults to `false` and works independently of `review_gate`. Custom gates should read the final block from a comment by the configured publishing App and verify the reviewed base and head match the current PR.
 - `review_authors` lists bots whose previous comments can be used for review history. Include the actual App bot login if it differs from `staticfish-ai[bot]`.
 - `context_paths` supply bounded, lexical-first text excerpts for triage and read-only slash commands. The default is `README.md`.
 - Slash commands accept `/staticfish`, `/oc`, or `/opencode` followed by a request. For edits use `/staticfish edit path/to/file request`. `slash_edit_paths` is empty by default. Hidden files and agent configuration are protected. The target must already exist; on a PR conversation the target must be unchanged on that PR.

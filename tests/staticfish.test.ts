@@ -42,6 +42,23 @@ test("review gate stays bound to the exact head and validates the verdict", () =
   expect(() => validate(request, { ...review, confidence: "100" })).toThrow("Invalid review verdict");
 });
 
+test("machine-readable verdict is opt-in and uses the validated fields without enabling the gate", () => {
+  const request: Request = { ...baseRequest, task: "review", head };
+  const review = { body: "A fix is needed.\n", reviewed_sha: head, confidence: 78,
+    recommendation: "MERGE WITH FIXES", critical: 0, high: 0, medium: 1 };
+  expect(validate(request, review)).toMatchObject({ body: review.body, gate: false });
+  expect(validate({ ...request, config: { review_gate: 80, review_verdict_json: false } }, review))
+    .toMatchObject({ body: review.body, gate: true, passes: false });
+
+  const enabled = { ...request, config: { review_verdict_json: true } };
+  const verdict = { reviewed_sha: head, critical_issues: 0, high_priority_issues: 0,
+    medium_priority_issues: 1, overall_confidence_score: 78, recommendation: "MERGE WITH FIXES" };
+  const body = `A fix is needed.\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\``;
+  expect(validate(enabled, review)).toMatchObject({ body, gate: false, passes: false });
+  expect(validate({ ...enabled, task: "shadow" }, review)).toMatchObject({ body });
+  expect(() => validate(enabled, { ...review, reviewed_sha: "b".repeat(40) })).toThrow("pinned head");
+});
+
 test("duplicate response keys fail, including escaped and nested keys", () => {
   expect(() => loadJson('{"confidence":100,"confidence":20}')).toThrow("Duplicate JSON keys");
   expect(() => loadJson('{"result":{"a":1,"\\u0061":2}}')).toThrow("Duplicate JSON keys");
