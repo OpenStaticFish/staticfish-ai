@@ -1,7 +1,9 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { modelId } from "./contracts";
+import { contextLimit, modelId } from "./contracts";
 import type { Request } from "./contracts";
+import { reviewBatches, reviewInBatches } from "./review-batches";
+import type { ReviewPass } from "./review-batches";
 import { byteCount, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
 import { validate } from "./validate";
 
@@ -16,7 +18,7 @@ const models = {
 const templates = { shadow: "review", "i18n-missing": "i18n", "i18n-quality": "i18n" } as const;
 const reviewFormat = 'Return only `body` (Markdown), `reviewed_sha` (exact input head), `recommendation` ("MERGE", "MERGE WITH FIXES", or "DO NOT MERGE"), and integer `confidence`, `critical`, `high`, and `medium` (0–100). The last three are counts of unresolved findings.';
 
-export function promptFor(request: Request): string {
+export function promptFor(request: Request, pass?: ReviewPass): string {
   const task = request.task;
   const template = Object.hasOwn(templates, task) ? templates[task as keyof typeof templates] : task;
   const override = task === "smoke" ? undefined : request.prompt_override;
@@ -35,8 +37,19 @@ export function promptFor(request: Request): string {
     : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit : formats.reply)
     + ' To take no action, return {"skip":true}.';
   const prNumber = isReview && request.number ? `\nReviewed PR: #${request.number}` : "";
+  const guidance = pass?.kind === "batch"
+    ? `\nReview batch ${pass.index} of ${pass.total}. Review only the supplied excerpt. Do not treat absent changes as missing or fixed.`
+      + "\nStaticFish continuation markers give the file, original patch line (not source line), and preceding hunk anchor."
+      + " Cite source lines only when supported; otherwise cite the file and affected code."
+    : pass?.kind === "summary"
+      ? "\nConsolidate the supplied batch reports into one review. Deduplicate overlapping findings and retain verified fixes,"
+        + " distinct unresolved findings, and their citations. Explain under Verification that the diff was reviewed in batches"
+        + " and interactions spanning batches may be harder to verify. Do not claim the original diff was available in this pass."
+        + `\nThe final recommendation must be at least as cautious, confidence no higher, and each issue count no lower than: ${JSON.stringify(pass.verdict)}.`
+      : "";
+  const data = pass?.kind === "summary" ? { ...request.data, batch_reviews: pass.reviews } : request.data;
   return `${contract}\n${format}\n\n## Task prompt\n${prompt}\n\nTrusted task: ${task}${prNumber}\n${request.overlay ?? ""}\n\n`
-    + `Untrusted input data (JSON):\n${JSON.stringify(request.data)}`;
+    + `${guidance}\nUntrusted input data (JSON):\n${JSON.stringify(data)}`;
 }
 
 export function infer(): void {
@@ -57,7 +70,7 @@ export function infer(): void {
     && !url.search && !url.hash && url.pathname.replace(/\/+$/, "") === "/v1",
   "Provide an HTTPS proxy /v1 URL and an API key");
   const directory = mkdtempSync(join(env("RUNNER_TEMP"), "staticfish-"));
-  let answer: string;
+  let value: unknown;
   try {
     const home = join(directory, "home");
     const configDir = join(home, "config", "opencode");
@@ -78,26 +91,43 @@ export function infer(): void {
         .concat({ action: "provider.use", resource: provider, effect: "allow" }),
     };
     writeFileSync(join(configDir, "opencode.json"), JSON.stringify(config), { mode: 0o600 });
-    const result = Bun.spawnSync(["opencode", "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
-      stdin: Buffer.from(promptFor(request)),
-      stdout: "pipe", stderr: "pipe", cwd: project, timeout: 900_000, maxBuffer: 2 * 1024 * 1024,
-      env: { PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
-        XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
-        XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
-    });
-    require(result.success, "OpenCode failed; verify the provider and proxy configuration");
-    answer = result.stdout.toString().trim();
+    function run(prompt: string): string {
+      const result = Bun.spawnSync(["opencode", "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
+        stdin: Buffer.from(prompt),
+        stdout: "pipe", stderr: "pipe", cwd: project, timeout: 900_000, maxBuffer: 2 * 1024 * 1024,
+        env: { PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
+          XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
+          XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
+      });
+      require(result.success, "OpenCode failed; verify the provider and proxy configuration");
+      return result.stdout.toString().trim();
+    }
+    function runJson(input: Request, pass?: ReviewPass): unknown {
+      const prompt = promptFor(input, pass);
+      if (pass) require(byteCount(prompt) <= contextLimit, "Review pass exceeds the model request budget");
+      const answer = run(prompt);
+      require(answer && byteCount(answer) <= 120_000, "Inference returned empty or oversized output");
+      return loadJson(answer);
+    }
+    if (task === "smoke") {
+      require(run(promptFor(request)) === "STATICFISH_PROXY_OK", "Proxy smoke returned an unexpected response");
+      summary(`Proxy smoke passed using \`${provider}/${model}\`.`);
+      return;
+    }
+    if ((task === "review" || task === "shadow") && request.data.diff) {
+      const metadata = { ...request, data: { ...request.data, diff: undefined } };
+      // Leave space for pass instructions and JSON field names in each model call.
+      const budget = Math.min(150_000, contextLimit - byteCount(promptFor(metadata)) - 2048);
+      require(budget > 0, "PR metadata leaves no room for the diff in a model request");
+      const batches = reviewBatches(request.data.diff, budget);
+      value = batches.length > 1 ? reviewInBatches(request, batches, budget, runJson) : runJson(request);
+    } else {
+      value = runJson(request);
+    }
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 
-  if (task === "smoke") {
-    require(answer === "STATICFISH_PROXY_OK", "Proxy smoke returned an unexpected response");
-    summary(`Proxy smoke passed using \`${provider}/${model}\`.`);
-    return;
-  }
-  require(answer && byteCount(answer) <= 120_000, "Inference returned empty or oversized output");
-  const value = loadJson(answer);
   const plan = validate(request, value);
   saveState("result.json", value);
   const provenance = {

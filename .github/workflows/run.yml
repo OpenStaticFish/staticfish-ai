@@ -58,7 +58,7 @@ concurrency:
 jobs:
   prepare:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 10 || 5 }}
     permissions:
       actions: read
       contents: read
@@ -103,7 +103,7 @@ jobs:
     if: needs.prepare.outputs.ready == 'true'
     needs: prepare
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
     permissions:
       contents: read
       id-token: write

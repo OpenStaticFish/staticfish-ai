@@ -2,8 +2,9 @@ import { readFileSync } from "node:fs";
 import { extname } from "node:path";
 import { contextLimit, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
 import type { Request, Task } from "./contracts";
-import { GitHub, gh, writePermissions } from "./github";
+import { GitHub, writePermissions } from "./github";
 import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
+import { pinnedDiff } from "./review-diff";
 import { byteCount, checkedPath, digest, env, InputError, loadJson, output, parse, require, saveState,
   within } from "./runtime";
 
@@ -110,22 +111,7 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
   const data = { ...compact(pr), base, head, evidence: evidenceReport(api, pr.body ?? "") };
   if (request.task === "evidence") return data;
 
-  const diff = gh(`repos/${api.repo}/compare/${base}...${head}`,
-    { headers: ["Accept: application/vnd.github.diff"] });
-  require(diff && byteCount(diff) <= 150_000, "PR diff is empty or too large");
-  require([...diff.matchAll(/^diff --git /gm)].length === pr.changed_files,
-    "GitHub did not return the entire pinned diff");
-  let inHunk = false;
-  let additions = 0;
-  let deletions = 0;
-  for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ")) inHunk = false;
-    else if (line.startsWith("@@ ")) inHunk = true;
-    else if (inHunk && line.startsWith("+")) additions++;
-    else if (inHunk && line.startsWith("-")) deletions++;
-  }
-  require(additions === pr.additions && deletions === pr.deletions,
-    "GitHub diff is truncated or does not match the PR");
+  const diff = pinnedDiff(api.repo, base, head, pr);
   const authors = new Set(request.config.review_authors ?? ["staticfish-ai[bot]"]);
   const previousReviews = api.list<Comment>(`/issues/${number}/comments?per_page=100`)
     .filter((comment) => authors.has(comment.user.login)
@@ -300,7 +286,9 @@ export function prepare(): void {
       request.prompt_override_blob = entry.sha;
     }
   }
-  require(byteCount(JSON.stringify(request)) <= contextLimit, "Request exceeds the context budget");
+  const { diff: _diff, ...metadata } = request.data;
+  require(byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
+    "Request metadata exceeds the context budget");
   saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));
   output("ready", "true");
 }
