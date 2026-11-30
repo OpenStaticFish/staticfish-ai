@@ -64,7 +64,8 @@ All fields below are optional. Split large catalog sets into separate configs if
 }
 ```
 
-- `review_gate: null` is advisory. A number enables statuses and is the minimum confidence; `MERGE` and zero critical, high, and medium findings are also required. See the [gate limitations](architecture.md#current-limitations) before requiring these statuses.
+- `review_gate: null` is advisory. A number enables `ai-review` and `ai-merge-gate` statuses when publishing; it requires that minimum confidence, a `MERGE` recommendation, and zero critical, high, and medium findings.
+- To gate directly on confidence and finding severity, set `"review_gate": { "min_confidence": 75, "block_at": "high" }`. This passes at 75% confidence or higher with zero critical or high findings. Medium and low findings remain visible in the review without blocking this gate. `block_at` accepts `medium`, `high`, or `critical` and includes all more severe findings. The written recommendation and its default 80% guideline are advisory for this policy. Use `publish: true` to post the status, and see the [gate limitations](architecture.md#current-limitations) before requiring `ai-merge-gate` in GitHub.
 - `review_verdict_json: true` appends a **Machine Readable Verdict** JSON block to the end of the review. It uses the validated `reviewed_sha`, issue counts (`critical_issues`, `high_priority_issues`, `medium_priority_issues`), `overall_confidence_score`, and `recommendation`. It defaults to `false` and works independently of `review_gate`. Custom gates should read the final block from a comment by the configured publishing App and verify the reviewed base and head match the current PR.
 - `review_authors` lists bots whose previous comments can be used for review history. Include the actual App bot login if it differs from `staticfish-ai[bot]`.
 - `context_paths` supply bounded, lexical-first text excerpts for triage and read-only slash commands. The default is `README.md`.
