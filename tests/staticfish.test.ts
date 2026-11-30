@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
+import { reviewBatches } from "../scripts/review-batches";
 import { checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, validate } from "../scripts/validate";
 
@@ -40,6 +41,149 @@ test("review gate stays bound to the exact head and validates the verdict", () =
   expect(validate(request, { ...review, medium: 1 })).toMatchObject({ passes: false });
   expect(() => validate(request, { ...review, reviewed_sha: "b".repeat(40) })).toThrow("pinned head");
   expect(() => validate(request, { ...review, confidence: "100" })).toThrow("Invalid review verdict");
+});
+
+test("oversized single lines are split without losing text or breaking Unicode", () => {
+  const header = "diff --git a/demo b/demo\n--- a/demo\n+++ b/demo\n@@ -0,0 +1 @@\n";
+  const diff = `${header}+${"🎮\\\"".repeat(40_000)}\n`;
+  const batches = reviewBatches(diff, 40_000);
+  expect(batches.length).toBeGreaterThan(2);
+  for (const batch of batches) {
+    expect(Buffer.byteLength(JSON.stringify(batch)) - 2).toBeLessThanOrEqual(40_000);
+    expect(batch.isWellFormed()).toBe(true);
+  }
+  expect(batches.join("").replaceAll(/StaticFish continuation: [^\n]*\n@@ [^\n]*\n/g, "")).toBe(diff);
+});
+
+test.each([false, true])("large PR review prepares the whole diff and consolidates all batches (weaker verdict: %s)", (weaker) => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-large-review-"));
+  try {
+    const base = "b".repeat(40);
+    const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
+    const files = ["first", "second", "third"];
+    const part = (name: string) => `diff --git a/${name} b/${name}\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,1000 @@\n`
+      + `+${"a".repeat(98)}\n`.repeat(1000);
+    const diff = files.map(part).join("");
+    const pr = { number: 2, title: "Large change", state: "open", draft: false, user: { login: "maintainer" },
+      changed_files: files.length, additions: 3000, deletions: 0, base: branch,
+      head: { ...branch, ref: "feature", sha: head } };
+    const event = join(directory, "event.json");
+    writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: pr }));
+    writeFileSync(join(directory, "fixture.diff"), diff);
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$2" in
+  */git/trees/*) printf '{"tree":[]}\\n' ;;
+  */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
+  */compare/${base}...${head}) cat '${directory}/fixture.diff' ;;
+  */issues/2/comments*) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    writeFileSync(join(directory, "opencode"), `#!${process.execPath}
+const prompt = await Bun.stdin.text();
+const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+const verdict = { body: "Needs a fix.", reviewed_sha: "${head}", recommendation: "MERGE WITH FIXES",
+  confidence: 85, critical: 0, high: 0, medium: 1 };
+if (data.batch_reviews) {
+  if (data.diff || data.batch_reviews.map((item) => item.body).join(",") !== "${files.join(",")}") process.exit(1);
+  if (!${weaker}) console.log(JSON.stringify(verdict));
+  else console.log(JSON.stringify({ ...verdict, body: "Ready.", recommendation: "MERGE", medium: 0 }));
+} else {
+  const file = /^diff --git a\\/(\\w+)/.exec(data.diff)?.[1];
+  if (!file || data.diff.match(/^diff --git /gm).length !== 1 || process.env.GH_TOKEN) process.exit(1);
+  console.log(JSON.stringify({ ...verdict, body: file }));
+}
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
+      TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+      GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, SHARED_SHA: head,
+      GITHUB_STEP_SUMMARY: join(directory, "summary"), PROXY_BASE_URL: "https://test.invalid/v1",
+      PROXY_KEY: "fixture-proxy-key", GH_TOKEN: "fixture-github-token" };
+    const command = [process.execPath, "--no-env-file", cli];
+    const prepared = Bun.spawnSync([...command, "prepare"], { env, stderr: "pipe" });
+    expect(prepared.stderr.toString()).toBe("");
+    expect(prepared.exitCode).toBe(0);
+    const work = join(directory, "staticfish");
+    const request = JSON.parse(readFileSync(join(work, "request.json"), "utf8"));
+    expect(request.data.diff).toBe(diff);
+    const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+    if (weaker) {
+      expect(inferred.exitCode).toBe(1);
+      expect(inferred.stderr.toString()).toContain("less conservative");
+      expect(Bun.file(join(work, "result.json")).size).toBe(0);
+    } else {
+      expect(inferred.stderr.toString()).toBe("");
+      expect(inferred.exitCode).toBe(0);
+      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8")))
+        .toMatchObject({ body: "Needs a fix.", reviewed_sha: head, recommendation: "MERGE WITH FIXES", medium: 1 });
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("truncated compare responses fall back to the full diff from the pinned merge base", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-pinned-diff-"));
+  try {
+    const repo = join(directory, "repo");
+    mkdirSync(repo);
+    function git(...args: string[]): string {
+      const result = Bun.spawnSync(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", ...args],
+        { cwd: repo, stderr: "pipe" });
+      if (!result.success) throw new Error(result.stderr.toString());
+      return result.stdout.toString().trim();
+    }
+    git("init", "--template=");
+    writeFileSync(join(repo, "demo"), "original\n");
+    git("add", "demo");
+    git("commit", "-m", "Common ancestor");
+    const ancestor = git("rev-parse", "HEAD");
+    writeFileSync(join(repo, "demo"), "PR change one\nPR change two\n");
+    git("commit", "-am", "PR change");
+    const pinnedHead = git("rev-parse", "HEAD");
+    git("switch", "--detach", ancestor);
+    writeFileSync(join(repo, "demo"), "Base branch moved\n");
+    git("commit", "-am", "Base branch change");
+    const base = git("rev-parse", "HEAD");
+
+    const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
+    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer" },
+      changed_files: 1, additions: 2, deletions: 1, base: branch,
+      head: { ...branch, ref: "feature", sha: pinnedHead } };
+    const event = join(directory, "event.json");
+    writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: pr }));
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$2" in
+  */git/trees/*) printf '{"tree":[]}\\n' ;;
+  */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
+  */compare/*) printf 'diff --git a/demo b/demo\\n' ;;
+  */issues/2/comments*) exit 0 ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    writeFileSync(join(directory, "git"), `#!${process.execPath}
+const args = process.argv.slice(2).map((arg) =>
+  arg === "https://github.com/${baseRequest.repo}.git" ? ${JSON.stringify(repo)} : arg);
+const result = Bun.spawnSync([${JSON.stringify(Bun.which("git"))}, ...args],
+  { stdin: "ignore", stdout: "inherit", stderr: "inherit" });
+process.exit(result.exitCode);
+`, { mode: 0o700 });
+    const result = Bun.spawnSync([process.execPath, "--no-env-file", cli, "prepare"], {
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+        GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
+        TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+        GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, SHARED_SHA: head,
+        GH_TOKEN: "fixture-github-token" },
+      stderr: "pipe",
+    });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    const request = JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8"));
+    expect(request.data.diff.trim()).toBe(git("diff", ancestor, pinnedHead));
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });
 
 test("machine-readable verdict is opt-in and uses the validated fields without enabling the gate", () => {
