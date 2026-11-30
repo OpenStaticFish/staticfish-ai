@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { requestSchema } from "../scripts/contracts";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
@@ -39,8 +40,28 @@ test("review gate stays bound to the exact head and validates the verdict", () =
   expect(validate(request, review)).toMatchObject({ passes: true });
   expect(validate(request, { ...review, confidence: 79 })).toMatchObject({ passes: false });
   expect(validate(request, { ...review, medium: 1 })).toMatchObject({ passes: false });
+  expect(validate(request, { ...review, recommendation: "MERGE WITH FIXES" })).toMatchObject({ passes: false });
   expect(() => validate(request, { ...review, reviewed_sha: "b".repeat(40) })).toThrow("pinned head");
   expect(() => validate(request, { ...review, confidence: "100" })).toThrow("Invalid review verdict");
+});
+
+test("a severity-based gate uses only the configured confidence and finding cutoff", () => {
+  const input: Request = { ...baseRequest, task: "review", head };
+  const request = requestSchema.parse({ ...input, config: { review_gate: { min_confidence: 75, block_at: "high" } } });
+  const verdict = { body: "One medium finding.", reviewed_sha: head, confidence: 75,
+    recommendation: "MERGE WITH FIXES", critical: 0, high: 0, medium: 1 };
+  expect(validate(request, verdict)).toMatchObject({ gate: true, passes: true });
+  expect(validate(request, { ...verdict, confidence: 74 })).toMatchObject({ gate: true, passes: false });
+  expect(validate(request, { ...verdict, confidence: 100, critical: 1 })).toMatchObject({ passes: false });
+  expect(validate(request, { ...verdict, confidence: 100, high: 1 })).toMatchObject({ passes: false });
+
+  const medium = requestSchema.parse({ ...input, config: { review_gate: { min_confidence: 75, block_at: "medium" } } });
+  expect(validate(medium, verdict)).toMatchObject({ passes: false });
+  const critical = requestSchema.parse({ ...input, config: { review_gate: { min_confidence: 75, block_at: "critical" } } });
+  expect(validate(critical, { ...verdict, high: 1 })).toMatchObject({ passes: true });
+  expect(validate(critical, { ...verdict, critical: 1 })).toMatchObject({ passes: false });
+  expect(requestSchema.safeParse({ ...input, config: { review_gate: { min_confidence: 75, block_at: "low" } } }).success)
+    .toBe(false);
 });
 
 test("oversized single lines are split without losing text or breaking Unicode", () => {
