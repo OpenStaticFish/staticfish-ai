@@ -52,7 +52,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: staticfish-${{ inputs.task }}-${{ github.event.pull_request.number || inputs.pr-number || 'repo' }}
+  group: staticfish-${{ inputs.task }}-${{ github.event.pull_request.number || inputs.pr-number || github.event.issue.number || 'repo' }}
   cancel-in-progress: false
 
 jobs:
