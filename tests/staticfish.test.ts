@@ -33,6 +33,50 @@ test("prompt override replaces the task template but preserves the response cont
   expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
 });
 
+test("ordinary issue triage supplies related issues and PRs across both states", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-triage-"));
+  try {
+    const event = join(directory, "event.json");
+    writeFileSync(event, JSON.stringify({
+      repository: { default_branch: "main" }, action: "opened",
+      issue: { number: 1, title: "Renderer crash", body: "The canvas flickers.", state: "open",
+        user: { login: "reporter", type: "User" }, labels: [] },
+    }));
+    writeFileSync(join(directory, "gh"), `#!${process.execPath}
+const endpoint = process.argv[3];
+if (endpoint.includes("/git/trees/")) console.log(JSON.stringify({ tree: [] }));
+else if (endpoint === "users/reporter") console.log(JSON.stringify({ created_at: "2020-01-01T00:00:00Z" }));
+else {
+  const url = new URL(endpoint, "https://api.github.com");
+  const query = url.searchParams.get("q");
+  if (url.pathname !== "/search/issues" || url.searchParams.get("advanced_search") !== "true"
+    || !query?.startsWith("repo:test/staticfish ") || !query.includes('("renderer" OR "crash")')) process.exit(1);
+  const pr = query.includes("is:pull-request");
+  const closed = query.includes("is:closed");
+  const number = (pr ? 4 : 2) + Number(closed);
+  const item = { number, title: "Renderer history", state: closed ? "closed" : "open", body: "Useful context.",
+    html_url: "https://github.com/test/staticfish/" + (pr ? "pull" : "issues") + "/" + number };
+  if (pr) item.pull_request = { merged_at: closed ? "2020-02-01T00:00:00Z" : null };
+  console.log(JSON.stringify({ items: [{ ...item, number: 1 }, item, item] }));
+}
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
+      TASK: "triage", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+      GITHUB_EVENT_NAME: "issues", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, SHARED_SHA: head };
+    const prepared = Bun.spawnSync([process.execPath, "--no-env-file", cli, "prepare"], { env, stderr: "pipe" });
+    expect(prepared.stderr.toString()).toBe("");
+    expect(prepared.exitCode).toBe(0);
+    const request = requestSchema.parse(JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8")));
+    expect(request.data.related_items?.map(({ number, type, state }) => [number, type, state])).toEqual([
+      [2, "issue", "open"], [3, "issue", "closed"], [4, "pull request", "open"], [5, "pull request", "merged"],
+    ]);
+    expect(promptFor(request)).toContain("https://github.com/test/staticfish/pull/5");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("review gate stays bound to the exact head and validates the verdict", () => {
   const request: Request = { ...baseRequest, task: "review", head, config: { review_gate: 80 } };
   const review = { body: "Ready.", reviewed_sha: head, confidence: 80,

@@ -19,6 +19,11 @@ export interface Issue extends Subject {
   pull_request?: unknown;
 }
 
+interface IssueSearchResult extends Issue {
+  html_url: string;
+  pull_request?: { merged_at?: string | null };
+}
+
 interface Branch {
   ref: string;
   sha: string;
@@ -96,6 +101,13 @@ export class GitHub {
 
   list<T>(path: string): T[] {
     return parsePages<T>(gh(`repos/${this.repo}${path}`, { pages: true })!);
+  }
+
+  searchIssues(keywords: string[], type: "issue" | "pull-request", state: "open" | "closed"): IssueSearchResult[] {
+    const terms = keywords.map((keyword) => `"${keyword}"`).join(" OR ");
+    const query = `repo:${this.repo} is:${type} is:${state} in:title,body (${terms})`;
+    const params = new URLSearchParams({ q: query, advanced_search: "true", per_page: "6" });
+    return (loadJson(gh(`search/issues?${params}`)!) as { items: IssueSearchResult[] }).items;
   }
 
   write(path: string, body: unknown, method = "POST"): void {
