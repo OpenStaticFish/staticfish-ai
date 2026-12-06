@@ -279,9 +279,9 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
 
 export function prepare(): void {
   const task = parse(tasks, env("TASK"), "Unknown task");
-  const profile = parse(profiles, env("PROFILE"), "Unknown model profile");
-  const customModel = process.env.CUSTOM_MODEL ?? "";
-  require(profile === "custom" ? modelId.safeParse(customModel).success : !customModel,
+  const profile = parse(profiles, process.env.PROFILE || "custom", "Unknown model profile");
+  const workflowModel = process.env.CUSTOM_MODEL ?? "";
+  require(!workflowModel || (profile === "custom" && modelId.safeParse(workflowModel).success),
     "Invalid model for the selected profile");
   require(events[task].includes(env("GITHUB_EVENT_NAME")), "Task is not supported for this event");
   const event = loadJson(readFileSync(env("GITHUB_EVENT_PATH"), "utf8")) as Event;
@@ -289,17 +289,20 @@ export function prepare(): void {
   const baseBranch = event.repository.default_branch;
   require(env("GITHUB_REF") === `refs/heads/${baseBranch}`, "Run from the repository's trusted default branch");
   const revision = parse(sha, env("GITHUB_SHA"), "Invalid source revision");
+  const needsRepositoryModel = profile === "custom" && !workflowModel;
+  const tree = task !== "smoke" || needsRepositoryModel ? api.files(revision) : undefined;
+  const configEntry = tree?.get(checkedPath(env("CONFIG_PATH")));
+  const config = configEntry
+    ? parse(policy, loadJson(api.text(configEntry)), "Invalid repository config")
+    : {};
+  const customModel = workflowModel || (needsRepositoryModel ? config.model ?? "" : "");
+  require(profile !== "custom" || customModel,
+    "Set model in the repository config or workflow inputs, or select a built-in profile");
   const request: Request = {
     task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
-    shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: null, config: {}, data: {},
+    shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},
   };
-  if (task !== "smoke") {
-    const tree = api.files(revision);
-    const config = tree.get(checkedPath(env("CONFIG_PATH")));
-    if (config) {
-      request.config = parse(policy, loadJson(api.text(config)), "Invalid repository config");
-      request.config_blob = config.sha;
-    }
+  if (tree && task !== "smoke") {
     const data = collect(api, event, request, tree);
     if (!data) return;
     request.data = data;

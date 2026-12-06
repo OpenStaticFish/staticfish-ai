@@ -8,11 +8,10 @@ on:
         type: string
         required: true
       profile:
-        description: chattybox-review, chattybox-default, zigcraft, or custom
+        description: chattybox-review, chattybox-default, zigcraft, or custom (default)
         type: string
-        required: true
       model:
-        description: Model ID for the custom profile
+        description: Model ID for the custom profile; overrides the repository config
         type: string
       config-path:
         type: string

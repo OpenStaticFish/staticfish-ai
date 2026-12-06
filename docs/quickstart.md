@@ -14,7 +14,15 @@ Find the exact head SHA for the preview with `gh pr view PR_NUMBER --json headRe
 
 ## 1. Run proxy smoke
 
-Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch. Replace `FULL_COMMIT_SHA` with the reviewed commit from [StaticFish AI](https://github.com/OpenStaticFish/staticfish-ai/commits/main).
+Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. On the default branch, set your proxy's model ID in `.github/staticfish-ai.json`:
+
+```json
+{
+  "model": "YOUR_RESPONSES_MODEL"
+}
+```
+
+Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch. Replace `FULL_COMMIT_SHA` with the reviewed commit from [StaticFish AI](https://github.com/OpenStaticFish/staticfish-ai/commits/main).
 
 ```yaml
 name: StaticFish AI smoke
@@ -30,8 +38,6 @@ jobs:
     uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@FULL_COMMIT_SHA
     with:
       task: smoke
-      profile: custom
-      model: YOUR_RESPONSES_MODEL
     secrets:
       PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}
       PROXY_KEY: ${{ secrets.STATICFISH_PROXY_KEY }}
@@ -65,8 +71,6 @@ jobs:
     uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@FULL_COMMIT_SHA
     with:
       task: review
-      profile: custom
-      model: YOUR_RESPONSES_MODEL
       pr-number: ${{ fromJSON(format('{0}', inputs.pr_number)) }}
       head-sha: ${{ inputs.head_sha }}
     secrets:

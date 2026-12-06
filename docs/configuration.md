@@ -14,7 +14,7 @@
 | `i18n-quality` | `workflow_dispatch` | PR correcting existing JSON catalog strings |
 | `smoke` | `workflow_dispatch` | Exact-response connectivity check in the Actions summary |
 
-Pass `task` and `profile` on each call. `publish` defaults to `false`. `runner` defaults to `ubuntu-24.04`; it changes the inference runner only. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. For review and evidence, set `review-all-base-branches: true` to accept same-repository PRs targeting other branches. Use each task once per caller workflow run so artifact names are distinct.
+Pass `task` on each call. `publish` defaults to `false`. `runner` defaults to `ubuntu-24.04`; it changes the inference runner only. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. For review and evidence, set `review-all-base-branches: true` to accept same-repository PRs targeting other branches. Use each task once per caller workflow run so artifact names are distinct.
 
 ## Provider profiles
 
@@ -23,9 +23,9 @@ Pass `task` and `profile` on each call. `publish` defaults to `false`. `runner` 
 | `chattybox-review` | `cliproxyapi/gpt-6.1-sol` | Medium reasoning, priority service tier |
 | `chattybox-default` | `cliproxyapi/gpt-6.1-terra` | Proxy defaults |
 | `zigcraft` | `zigcraft/gpt-6.2-sol` | Medium reasoning, `store: false` |
-| `custom` | `proxy/<model>` | Proxy defaults; supply the `model` input |
+| `custom` (default) | `proxy/<model>` | Proxy defaults; use the workflow `model` input or the repository's `model` setting |
 
-These names configure OpenCode's request; your proxy must expose the selected model. `evidence` still expects a syntactically valid profile but never uses it.
+To set a default for all jobs in a caller repository, add `"model": "YOUR_RESPONSES_MODEL"` to `.github/staticfish-ai.json` on its default branch and omit `profile` and `model` from the caller workflow. A workflow `model` overrides the repository default. An explicit built-in `profile` uses its own model and cannot be combined with a workflow `model` input. Your proxy must expose the selected model. `smoke` supports the same selection, while `evidence` validates the selection without using it.
 
 ### Network access
 
@@ -41,6 +41,7 @@ All fields below are optional. Split large catalog sets into separate configs if
 
 ```json
 {
+  "model": "YOUR_RESPONSES_MODEL",
   "review_gate": null,
   "review_verdict_json": false,
   "review_authors": ["staticfish-ai[bot]", "github-actions[bot]"],

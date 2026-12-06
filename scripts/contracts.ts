@@ -23,6 +23,7 @@ const catalog = z.custom<Record<string, JsonValue>>((value) =>
   value !== null && typeof value === "object" && !Array.isArray(value) && jsonCheck.safeParse(value).success);
 
 export const policy = z.object({
+  model: modelId.optional(),
   review_gate: z.union([percentage, z.strictObject({
     min_confidence: percentage,
     block_at: z.enum(["medium", "high", "critical"]),
