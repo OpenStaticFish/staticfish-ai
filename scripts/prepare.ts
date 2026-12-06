@@ -67,6 +67,42 @@ function relatedIssues(api: GitHub, body: string): NonNullable<Request["data"]["
   });
 }
 
+function triageRelatedItems(api: GitHub, issue: Issue): NonNullable<Request["data"]["related_items"]> {
+  const commonWords = new Set([
+    "about", "after", "and", "are", "before", "bug", "can", "does", "error", "feature", "for", "from",
+    "have", "how", "issue", "not", "please", "problem", "question", "report", "request", "should", "that",
+    "the", "this", "when", "where", "with", "you",
+  ]);
+  const searchWords = (text: string) => [...new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+    .filter((word) => word.length >= 2 && word.length <= 32 && /\p{L}/u.test(word) && !commonWords.has(word))
+    .slice(0, 4);
+  const title = searchWords(issue.title.slice(0, 300));
+  const keywords = title.length ? title : searchWords((issue.body ?? "").slice(0, 10_000));
+  const related: NonNullable<Request["data"]["related_items"]> = [];
+  if (!keywords.length) return related;
+
+  const seen = new Set([issue.number]);
+  for (const type of ["issue", "pull-request"] as const) {
+    for (const state of ["open", "closed"] as const) {
+      try {
+        for (const item of api.searchIssues(keywords, type, state)) {
+          if (seen.has(item.number)) continue;
+          seen.add(item.number);
+          related.push({
+            number: item.number, title: item.title.slice(0, 300), body: (item.body ?? "").slice(0, 1_500),
+            type: item.pull_request ? "pull request" : "issue",
+            state: item.pull_request?.merged_at ? "merged" : item.state, url: item.html_url,
+          });
+        }
+      } catch (error) {
+        if (!(error instanceof InputError)) throw error;
+        console.warn(`StaticFish triage: GitHub search unavailable for ${state} ${type} results`);
+      }
+    }
+  }
+  return related;
+}
+
 function evidenceReport(api: GitHub, body: string) {
   const repo = api.repo.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const pattern = new RegExp(`https://github\\.com/${repo}/actions/runs/([1-9]\\d{0,19})(?:/artifacts/([1-9]\\d{0,19}))?`, "g");
@@ -228,11 +264,8 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
       }
       request.number = issue.number;
       const labels = issue.labels?.map((label) => label.name) ?? [];
-      const related = labels.includes(request.config.audit_label ?? "automated-audit")
-        ? api.get<Issue[]>("/issues?state=open&per_page=50") : [];
       return { ...compact(issue), labels, files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]),
-        related_items: related.filter(({ number }) => number !== issue.number)
-          .map(({ number, title, pull_request }) => ({ number, title, type: pull_request ? "pull request" : "issue" })) };
+        related_items: triageRelatedItems(api, issue) };
     }
     case "audit":
       return auditContext(api, event, request, tree);
