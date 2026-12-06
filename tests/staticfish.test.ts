@@ -33,6 +33,50 @@ test("prompt override replaces the task template but preserves the response cont
   expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
 });
 
+test("smoke can select a model from the pinned repository config or workflow inputs", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-model-"));
+  try {
+    const event = join(directory, "event.json");
+    const configPath = ".github/staticfish-custom.json";
+    const blob = "b".repeat(40);
+    writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" } }));
+    writeFileSync(join(directory, "gh"), `#!${process.execPath}
+const endpoint = process.argv[3];
+const model = process.env.REPO_MODEL;
+if (model === undefined) process.exit(1);
+const config = JSON.stringify(model ? { model } : {});
+if (endpoint === "repos/${baseRequest.repo}/git/trees/${head}?recursive=1") {
+  console.log(JSON.stringify({ tree: [
+    { path: "${configPath}", mode: "100644", sha: "${blob}", size: config.length },
+  ] }));
+} else if (endpoint === "repos/${baseRequest.repo}/git/blobs/${blob}") {
+  console.log(JSON.stringify({ content: Buffer.from(config).toString("base64") }));
+} else process.exit(1);
+`, { mode: 0o700 });
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
+      TASK: "smoke", CONFIG_PATH: configPath, GITHUB_EVENT_PATH: event, GITHUB_EVENT_NAME: "workflow_dispatch",
+      GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, SHARED_SHA: head };
+    const prepare = (profile: string, model: string, repoModel?: string) =>
+      Bun.spawnSync([process.execPath, "--no-env-file", cli, "prepare"], {
+        env: { ...env, PROFILE: profile, CUSTOM_MODEL: model, REPO_MODEL: repoModel }, stderr: "pipe",
+      });
+    const request = () => requestSchema.parse(loadJson(readFileSync(join(directory, "staticfish", "request.json"), "utf8")));
+
+    expect(prepare("", "", "repo-model").stderr.toString()).toBe("");
+    expect(request()).toMatchObject({ profile: "custom", custom_model: "repo-model", config_blob: blob });
+    expect(prepare("custom", "workflow-model").stderr.toString()).toBe("");
+    expect(request()).toMatchObject({ profile: "custom", custom_model: "workflow-model", config_blob: null });
+    expect(prepare("zigcraft", "").stderr.toString()).toBe("");
+    expect(request()).toMatchObject({ profile: "zigcraft", custom_model: "", config_blob: null });
+    expect(prepare("zigcraft", "workflow-model").stderr.toString()).toContain("Invalid model for the selected profile");
+    expect(prepare("", "", "").stderr.toString()).toContain("Set model in the repository config");
+    expect(prepare("", "", "invalid model").stderr.toString()).toContain("Invalid repository config");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("ordinary issue triage supplies related issues and PRs across both states", () => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-triage-"));
   try {
