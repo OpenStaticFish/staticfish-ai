@@ -30,11 +30,14 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
     audit: 'Return only `title` (plain title without prefix), `body` (Markdown), `path` (supplied file), `line` (positive integer), and `severity` ("Critical", "High", "Medium", or "Low").',
     i18n: 'Return only `body` (Markdown) and `catalogs` (an object mapping each changed target path to its complete updated JSON object).',
     reply: 'Return only `body` (Markdown).',
+    labels: 'Return only `labels` (an array of exact names from `label_catalog`) and `body` (Markdown; empty to apply labels without commenting).',
     edit: 'Return only `body` (Markdown) and `content` (the complete updated file as a string).',
   };
   const isReview = task === "review" || task === "shadow";
-  const format = isReview ? formats[task] : (task === "audit" ? formats.audit
-    : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit : formats.reply)
+  const format = isReview ? formats[task] + (request.config.review_verdict_json
+    ? " Do not include code fences or a machine-readable verdict inside body; the publisher adds it." : "") : (task === "audit" ? formats.audit
+    : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit
+      : task === "triage" && request.data.label_catalog ? formats.labels : formats.reply)
     + ' To take no action, return {"skip":true}.';
   const prNumber = isReview && request.number ? `\nReviewed PR: #${request.number}` : "";
   const guidance = pass?.kind === "batch"
@@ -55,11 +58,6 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
 export function infer(): void {
   const request = readRequest();
   const task = request.task;
-  if (task === "evidence") {
-    summary("Metadata only. Run SHAs do not establish capture SHAs or prove attachment contents."
-      + `\n\n\`\`\`json\n${JSON.stringify(request.data.evidence)}\n\`\`\``);
-    return;
-  }
   const { provider, model, effort, body } = request.profile === "custom"
     ? { provider: "proxy", model: parse(modelId, request.custom_model, "Invalid custom model"), effort: "", body: {} }
     : models[request.profile];

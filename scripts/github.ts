@@ -11,8 +11,13 @@ export interface Subject {
   title: string;
   body: string | null;
   state: string;
+  locked?: boolean;
   user: Actor;
   labels?: { name: string }[];
+}
+
+export function issueText(issue: Issue): string {
+  return JSON.stringify([issue.title, issue.body ?? ""]);
 }
 
 export interface Issue extends Subject {

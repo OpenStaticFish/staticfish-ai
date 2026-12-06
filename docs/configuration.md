@@ -7,7 +7,7 @@
 | `review` | `pull_request_target` or `workflow_dispatch` | PR conversation comment; optional `ai-review` and `ai-merge-gate` statuses |
 | `shadow` | `workflow_dispatch` | Actions summary only |
 | `evidence` | `workflow_dispatch` | Actions run/artifact metadata in the summary; no model, proxy, or App required |
-| `triage` | `issues`, type `opened` | Issue comment or skip |
+| `triage` | `issues`, type `opened` | Optional catalog labels and issue comment |
 | `slash` | `issue_comment`, type `created` | Issue/PR conversation reply, or a separate one-file edit PR |
 | `audit` | `schedule` or `workflow_dispatch` | At most one cited, deduplicated issue |
 | `i18n-missing` | `workflow_dispatch` | PR adding missing JSON catalog strings |
@@ -33,7 +33,9 @@ Pass the HTTPS `/v1` endpoint and credential as `PROXY_BASE_URL` and `PROXY_KEY`
 
 A tailnet-only proxy uses two separate credentials: **Tailscale OIDC** gets the GitHub runner onto the network; the **proxy API key** authorizes requests to the model endpoint. The key does not make a private endpoint reachable from outside the tailnet.
 
-For a private Tailscale proxy, pass `tailscale: true`, `TS_CLIENT_ID`, and `TS_AUDIENCE` for a federated identity allowed to join as `tag:ci`. Bind trust to the approved caller repository/default branch and the shared workflow identity (`job_workflow_ref` or `job_workflow_sha` as supported by your identity configuration). Existing trust for a local reusable workflow does not automatically authorize this shared workflow. Restrict the tag to the proxy endpoint.
+For a private Tailscale proxy, pass `tailscale: true` and set `tailscale-tag` to the one tag authorized by your federated identity (defaults to `tag:ci`). Bind trust to the approved caller repository/default branch and the pinned shared workflow identity (`job_workflow_ref` or `job_workflow_sha`). Restrict the tag to the proxy endpoint.
+
+To keep credentials in a caller environment, pass `environment` and protect that environment with a default-branch-only deployment rule. In that environment, set `STATICFISH_PROXY_URL`, `STATICFISH_TS_CLIENT_ID` and `STATICFISH_TS_AUDIENCE` as variables and `CLI_PROXY_API_KEY` as a secret. For publishing, also set the `STATICFISH_APP_ID` variable and `STATICFISH_APP_PRIVATE_KEY` secret there. Do not pass the repository secrets or set same-named credentials at wider scopes. Inference and publishing jobs bind to the caller environment; evidence only runs in the read-only prepare job. With no environment input, callers keep passing `PROXY_BASE_URL`, `PROXY_KEY`, `TS_CLIENT_ID`, `TS_AUDIENCE`, `APP_ID`, and `APP_PRIVATE_KEY` as workflow secrets.
 
 ## Repository policy
 
@@ -46,6 +48,7 @@ All fields below are optional. Split large catalog sets into separate configs if
   "review_verdict_json": false,
   "review_authors": ["staticfish-ai[bot]", "github-actions[bot]"],
   "triage_min_days": 30,
+  "triage_label_catalog": ".github/issue-labels.json",
   "context_paths": ["README.md", "src"],
   "slash_edit_paths": ["docs", "src"],
   "slash_max_hunks": 1,
@@ -69,7 +72,8 @@ All fields below are optional. Split large catalog sets into separate configs if
 - To gate directly on confidence and finding severity, set `"review_gate": { "min_confidence": 75, "block_at": "high" }`. This passes at 75% confidence or higher with zero critical or high findings. Medium and low findings remain visible in the review without blocking this gate. `block_at` accepts `medium`, `high`, or `critical` and includes all more severe findings. The written recommendation and its default 80% guideline are advisory for this policy. Use `publish: true` to post the status, and see the [gate limitations](architecture.md#current-limitations) before requiring `ai-merge-gate` in GitHub.
 - `review_verdict_json: true` appends a **Machine Readable Verdict** JSON block to the end of the review. It uses the validated `reviewed_sha`, issue counts (`critical_issues`, `high_priority_issues`, `medium_priority_issues`), `overall_confidence_score`, and `recommendation`. It defaults to `false` and works independently of `review_gate`. Custom gates should read the final block from a comment by the configured publishing App and verify the reviewed base and head match the current PR.
 - `review_authors` lists bots whose previous comments can be used for review history. Include the actual App bot login if it differs from `staticfish-ai[bot]`.
-- `context_paths` supply bounded, lexical-first text excerpts for triage and read-only slash commands. The default is `README.md`.
+- `context_paths` supplies bounded text excerpts for review, triage, and read-only slash commands. Review excerpts are pinned to the PR base.
+- `triage_label_catalog` reads a tracked JSON object mapping family names to label names and descriptions. With a catalog configured, triage may return `labels` and `body` (empty for labels only), or `skip`. Publication adds only existing catalog labels; the `topics` family stacks and every other family accepts one choice only when empty. Modified or closed issues do not receive stale decisions.
 - Triage searches the caller repository for open and closed issues and PRs (including merged PRs), using keywords from the issue title or, if needed, the body. The default prompt links relevant matches in the triage comment.
 - Slash commands accept `/staticfish`, `/oc`, or `/opencode` followed by a request. For edits use `/staticfish edit path/to/file request`. `slash_edit_paths` is empty by default. Hidden files and agent configuration are protected. The target must already exist; on a PR conversation the target must be unchanged on that PR.
 - `audit_paths` rotate weekly. An optional caller dispatch input named `audit_path` can select one of those paths. Create `audit_label` in advance if configured.

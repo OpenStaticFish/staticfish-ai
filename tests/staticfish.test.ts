@@ -7,8 +7,9 @@ import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
 import { reviewBatches } from "../scripts/review-batches";
+import { filterDiff } from "../scripts/review-diff";
 import { checkedPath, digest, loadJson } from "../scripts/runtime";
-import { changedCatalog, validate } from "../scripts/validate";
+import { changedCatalog, triageLabels, validate } from "../scripts/validate";
 
 const head = "a".repeat(40);
 const baseRequest: Request = {
@@ -173,7 +174,7 @@ test.each([false, true])("large PR review prepares the whole diff and consolidat
     const part = (name: string) => `diff --git a/${name} b/${name}\n--- /dev/null\n+++ b/${name}\n@@ -0,0 +1,1000 @@\n`
       + `+${"a".repeat(98)}\n`.repeat(1000);
     const diff = files.map(part).join("");
-    const pr = { number: 2, title: "Large change", state: "open", draft: false, user: { login: "maintainer" },
+    const pr = { number: 2, title: "Large change", state: "open", draft: false, user: { login: "maintainer", type: "User" },
       changed_files: files.length, additions: 3000, deletions: 0, base: branch,
       head: { ...branch, ref: "feature", sha: head } };
     const event = join(directory, "event.json");
@@ -185,6 +186,7 @@ case "$2" in
   */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
   */compare/${base}...${head}) cat '${directory}/fixture.diff' ;;
   */issues/2/comments*) exit 0 ;;
+  */actions/runs*) printf '{"workflow_runs":[]}\\n' ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
@@ -257,7 +259,7 @@ test("truncated compare responses fall back to the full diff from the pinned mer
     const base = git("rev-parse", "HEAD");
 
     const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
-    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer" },
+    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer", type: "User" },
       changed_files: 1, additions: 2, deletions: 1, base: branch,
       head: { ...branch, ref: "feature", sha: pinnedHead } };
     const event = join(directory, "event.json");
@@ -267,6 +269,7 @@ case "$2" in
   */git/trees/*) printf '{"tree":[]}\\n' ;;
   */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
   */compare/*) printf 'diff --git a/demo b/demo\\n' ;;
+  */actions/runs*) printf '{"workflow_runs":[]}\\n' ;;
   */issues/2/comments*) exit 0 ;;
   *) exit 1 ;;
 esac
@@ -441,7 +444,7 @@ test.each(["workflow_dispatch", "pull_request_target"])("default-branch %s can o
     const event = join(directory, "event.json");
     const output = join(directory, "outputs");
     const branch = { ref: "release/next", sha: "b".repeat(40), repo: { full_name: baseRequest.repo } };
-    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer" },
+    const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer", type: "User" },
       changed_files: 1, additions: 0, deletions: 0,
       head: { ...branch, ref: "feature", sha: head }, base: branch };
     const automatic = eventName === "pull_request_target";
@@ -452,12 +455,14 @@ case "$2" in
   */git/trees/*) printf '{"tree":[]}\\n' ;;
   */pulls/2) printf '%s\\n' '${JSON.stringify(pr)}' ;;
   */compare/*) printf 'diff --git a/old b/new\\n' ;;
+  */actions/runs*) printf '%s\\n' '{"workflow_runs":[{"id":123,"name":"CI","status":"completed","conclusion":"success","head_sha":"${head}"},{"id":456,"head_sha":"${branch.sha}"}]}' ;;
   */issues/2/comments*) exit 0 ;;
   *) exit 1 ;;
 esac
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: output,
+      GITHUB_STEP_SUMMARY: join(directory, "summary"),
       TASK: automatic ? "review" : "evidence", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json",
       GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: event, GITHUB_REF: "refs/heads/main",
       GITHUB_SHA: head, SHARED_SHA: head, PR_NUMBER: "2", HEAD_SHA: head };
@@ -469,6 +474,14 @@ esac
     const enabled = Bun.spawnSync(command, { env: { ...env, REVIEW_ALL_BASE_BRANCHES: "true" }, stderr: "pipe" });
     expect(enabled.stderr.toString()).toBe("");
     expect(enabled.exitCode).toBe(0);
+    if (!automatic) {
+      expect(Bun.file(output).size).toBe(0);
+      const summary = readFileSync(env.GITHUB_STEP_SUMMARY, "utf8");
+      expect(summary).toContain(`Exact PR head: \`${head}\``);
+      expect(summary).toContain('"run":123');
+      expect(summary).not.toContain('"run":456');
+      return;
+    }
     expect(readFileSync(output, "utf8")).toBe("ready=true\n");
     const request = JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8"));
     expect(request).toMatchObject({ base_ref: branch.ref, base: branch.sha, default: "main", head });
@@ -488,7 +501,7 @@ test.each([undefined, "release/next"])("advisory PR publication checks the targe
     writeFileSync(join(work, "result.json"), JSON.stringify({ body: "Ready.", reviewed_sha: head,
       recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
     const pr = { state: "open", draft: false, head: { sha: head, repo: { full_name: request.repo } },
-      base: { ref: baseRef ?? request.default, sha: head } };
+      base: { ref: baseRef ?? request.default, sha: head, repo: { full_name: request.repo } } };
     writeFileSync(join(directory, "gh"), `#!/bin/sh
 test "$2" = repos/test/staticfish/pulls/2 || exit 1
 printf '%s\\n' '${JSON.stringify(pr)}'
@@ -504,4 +517,29 @@ printf '%s\\n' '${JSON.stringify(pr)}'
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("catalog triage filters out unknown labels, preserves populated families, and stacks topics", () => {
+  const catalog = {
+    type: { bug: "", enhancement: "" },
+    area: { network: "", observability: "" },
+    effort: { small: "", large: "" },
+    topics: { proxmox: "", pfsense: "", tailscale: "" },
+  };
+  const request: Request = { ...baseRequest, task: "triage", data: { label_catalog: catalog } };
+  const decision = { body: "", labels: ["bug", "network", "observability", "small", "proxmox", "pfsense", "wontfix"] };
+  const plan = validate(request, decision);
+  expect(plan).toEqual({ kind: "triage", body: "", labels: ["bug", "small", "proxmox", "pfsense"] });
+  if (plan.kind !== "triage") throw new Error("Expected triage plan");
+  expect(triageLabels(catalog, plan.labels, ["enhancement", "proxmox"])).toEqual(["small", "pfsense"]);
+  expect(validate(request, { body: "", labels: ["wontfix"] })).toEqual({ kind: "skip" });
+});
+
+test("review excludes sensitive renames, private key patches, and binary sections", () => {
+  const normal = "diff --git a/file.yml b/file.yml\n@@ -1 +1 @@\n-old\n+new\n";
+  const diff = normal
+    + "diff --git a/.env b/demo.txt\n@@ -1 +1 @@\n-old\n+new\n"
+    + "diff --git a/id.txt b/id.txt\n@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----\n"
+    + "diff --git a/image.png b/image.png\nBinary files differ\n";
+  expect(filterDiff(diff)).toEqual({ diff: normal, omitted_files: 3 });
 });

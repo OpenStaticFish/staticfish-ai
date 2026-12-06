@@ -1,12 +1,11 @@
 import { readFileSync } from "node:fs";
-import { extname } from "node:path";
-import { contextLimit, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
+import { contextLimit, labelCatalog, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
 import type { Request, Task } from "./contracts";
-import { GitHub, writePermissions } from "./github";
+import { GitHub, issueText, writePermissions } from "./github";
 import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
-import { pinnedDiff } from "./review-diff";
+import { pinnedDiff, filterDiff, privateKey, sensitivePath } from "./review-diff";
 import { byteCount, checkedPath, digest, env, InputError, loadJson, output, parse, require, saveState,
-  within } from "./runtime";
+  summary, within } from "./runtime";
 
 const events: Record<Task, string[]> = {
   review: ["pull_request_target", "workflow_dispatch"],
@@ -35,7 +34,7 @@ function selectPr(api: GitHub, event: Event, baseBranch: string | null): PullReq
   const number = supplied?.number ?? (event.issue?.pull_request ? event.issue.number : Number(process.env.PR_NUMBER ?? 0));
   require(Number.isSafeInteger(number) && number > 0, "A PR number is required");
   const pr = api.get<PullRequest>(`/pulls/${number}`);
-  if (pr.draft || pr.state !== "open" || pr.user.login === "dependabot[bot]"
+  if (pr.draft || pr.locked || pr.state !== "open" || pr.user.type !== "User" || pr.user.login === "dependabot[bot]"
     || pr.head.repo?.full_name !== api.repo || pr.base.repo?.full_name !== api.repo
     || (baseBranch !== null && pr.base.ref !== baseBranch)) {
     return null;
@@ -52,7 +51,8 @@ function selectPr(api: GitHub, event: Event, baseBranch: string | null): PullReq
 }
 
 function compact(subject: Subject) {
-  return { title: subject.title.slice(0, 300), body: (subject.body ?? "").slice(0, 10_000) };
+  const excerpt = (text: string, limit: number) => privateKey.test(text) ? "[Redacted]" : text.slice(0, limit);
+  return { title: excerpt(subject.title, 300), body: excerpt(subject.body ?? "", 10_000) };
 }
 
 function relatedIssues(api: GitHub, body: string): NonNullable<Request["data"]["related_items"]> {
@@ -62,8 +62,9 @@ function relatedIssues(api: GitHub, body: string): NonNullable<Request["data"]["
   return numbers.map((number): NonNullable<Request["data"]["related_items"]>[number] => {
     const issue = api.maybeGet<Issue>(`/issues/${number}`);
     if (!issue || issue.pull_request) return { number: Number(number), access: "unverified" };
-    return { number: Number(number), state: issue.state, title: issue.title.slice(0, 300),
-      body: (issue.body ?? "").slice(0, 4000) };
+    const { title, body } = compact(issue);
+    return { number: Number(number), state: issue.state, title, body: body.slice(0, 4000),
+      body_incomplete: body === "[Redacted]" || (issue.body?.length ?? 0) > 4000 };
   });
 }
 
@@ -88,8 +89,9 @@ function triageRelatedItems(api: GitHub, issue: Issue): NonNullable<Request["dat
         for (const item of api.searchIssues(keywords, type, state)) {
           if (seen.has(item.number)) continue;
           seen.add(item.number);
+          const { title, body } = compact(item);
           related.push({
-            number: item.number, title: item.title.slice(0, 300), body: (item.body ?? "").slice(0, 1_500),
+            number: item.number, title, body: body.slice(0, 1_500),
             type: item.pull_request ? "pull request" : "issue",
             state: item.pull_request?.merged_at ? "merged" : item.state, url: item.html_url,
           });
@@ -144,17 +146,24 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
   const base = parse(sha, pr.base.sha, "Invalid PR base SHA");
   const head = parse(sha, pr.head.sha, "Invalid PR head SHA");
   Object.assign(request, { number, base, head, base_ref: pr.base.ref });
-  const data = { ...compact(pr), base, head, evidence: evidenceReport(api, pr.body ?? "") };
+  const { workflow_runs } = api.get<{ workflow_runs: {
+    id: number; name: string; status: string; conclusion: string | null; head_sha: string;
+  }[] }>(`/actions/runs?event=pull_request&head_sha=${head}&per_page=30`);
+  const runs = workflow_runs.filter((run) => run.head_sha === head)
+    .map(({ id, name, status, conclusion }) => ({ run: id, name: name.slice(0, 160), status, conclusion, run_head: head }));
+  const data = { ...compact(pr), base, head, evidence: [...runs, ...evidenceReport(api, pr.body ?? "")] };
   if (request.task === "evidence") return data;
 
-  const diff = pinnedDiff(api.repo, base, head, pr);
+  const filtered = filterDiff(pinnedDiff(api.repo, base, head, pr));
   const authors = new Set(request.config.review_authors ?? ["staticfish-ai[bot]"]);
   const previousReviews = api.list<Comment>(`/issues/${number}/comments?per_page=100`)
-    .filter((comment) => authors.has(comment.user.login)
+    .filter((comment) => authors.has(comment.user.login) && !privateKey.test(comment.body)
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
     .map((comment) => comment.body.slice(0, 8000));
-  return { ...data, diff, previous_reviews: previousReviews,
+  const paths = request.config.context_paths ?? [];
+  return { ...data, ...filtered, previous_reviews: previousReviews,
+    files: paths.length ? sourceExcerpt(api, api.files(base), paths) : {},
     labels: pr.labels?.map((label) => label.name),
     related_items: relatedIssues(api, pr.body ?? "") };
 }
@@ -162,18 +171,18 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
 function sourceExcerpt(api: GitHub, tree: Map<string, BlobEntry>, paths: string[]): Record<string, string> {
   const prefixes = paths.map((path) => checkedPath(path));
   const entries: [string, string][] = [];
-  const excluded = new Set([".pem", ".key", ".p12", ".pfx"]);
   let size = 0;
   for (const path of [...tree.keys()].sort()) {
     if (entries.length >= 30) break;
     const entry = tree.get(path)!;
     if (!prefixes.some((prefix) => within(path, prefix))
-      || path.split("/").some((part) => part.startsWith("."))
-      || excluded.has(extname(path).toLowerCase()) || entry.size > textLimit || size + entry.size > 100_000) {
+      || sensitivePath(path) || entry.size > textLimit || size + entry.size > 100_000) {
       continue;
     }
     try {
-      entries.push([path, api.text(entry)]);
+      const content = api.text(entry);
+      if (privateKey.test(content) || content.includes("\0")) continue;
+      entries.push([path, content]);
       size += entry.size;
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
@@ -185,8 +194,9 @@ function sourceExcerpt(api: GitHub, tree: Map<string, BlobEntry>, paths: string[
 function slashContext(api: GitHub, event: Event, request: Request, tree: Map<string, BlobEntry>): Request["data"] | null {
   const { comment, issue } = event;
   require(comment && issue, "Missing issue comment context");
-  const command = /(?<!\S)\/(?:oc|opencode|staticfish)(?!\S)\s+(.+)/s.exec(comment.body);
-  if (!command?.[1] || comment.user.type !== "User" || !writePermissions.has(api.permission(comment.user.login))) {
+  const command = /^\/(?:oc|opencode|staticfish)\s+(\S.*)/is.exec(comment.body);
+  if (!command?.[1] || issue.state !== "open" || issue.locked || comment.user.type !== "User"
+    || privateKey.test(command[1]) || !writePermissions.has(api.permission(comment.user.login))) {
     return null;
   }
   const pr = issue.pull_request ? selectPr(api, event, request.default) : null;
@@ -197,7 +207,7 @@ function slashContext(api: GitHub, event: Event, request: Request, tree: Map<str
     comment_digest: digest(comment.body) });
   if (pr) Object.assign(request, { head: pr.head.sha, base: pr.base.sha });
   const data = { ...compact(subject), instruction: instruction.slice(0, 8000) };
-  if (!/^edit(?:\s|$)/.test(instruction)) {
+  if (!/^edit(?:\s|$)/.test(instruction) || request.config.slash_edit_paths?.length === 0) {
     return { ...data, files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]) };
   }
 
@@ -258,13 +268,20 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
       return event.action === "created" ? slashContext(api, event, request, tree) : null;
     case "triage": {
       const issue = event.issue;
-      if (!issue || event.action !== "opened" || issue.state !== "open") return null;
+      if (!issue || event.action !== "opened" || issue.state !== "open" || issue.locked || issue.user.type !== "User") return null;
       if (Date.now() - Date.parse(api.userCreated(issue.user.login)) < (request.config.triage_min_days ?? 30) * days) {
         return null;
       }
       request.number = issue.number;
+      request.issue_digest = digest(issueText(issue));
       const labels = issue.labels?.map((label) => label.name) ?? [];
-      return { ...compact(issue), labels, files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]),
+      const path = request.config.triage_label_catalog;
+      const entry = path ? tree.get(checkedPath(path)) : undefined;
+      require(!path || entry, "Triage label catalog does not exist");
+      const label_catalog = entry
+        ? parse(labelCatalog, loadJson(api.text(entry)), "Invalid triage label catalog") : undefined;
+      return { ...compact(issue), labels, label_catalog,
+        files: sourceExcerpt(api, tree, request.config.context_paths ?? ["README.md"]),
         related_items: triageRelatedItems(api, issue) };
     }
     case "audit":
@@ -305,16 +322,23 @@ export function prepare(): void {
   if (tree && task !== "smoke") {
     const data = collect(api, event, request, tree);
     if (!data) return;
+    if (task === "evidence") {
+      summary(`Exact PR head: \`${request.head}\`. Up to 30 Actions PR runs and up to 12 linked metadata entries. `
+        + "Run SHAs do not establish capture SHAs or prove attachment contents. Missing checks are unverified."
+        + `\n\n\`\`\`json\n${JSON.stringify(data.evidence).replaceAll("`", "\\u0060")}\n\`\`\``);
+      return;
+    }
     request.data = data;
-    const overlay = request.config.prompts?.[task];
-    if (overlay && task !== "evidence") {
+    const promptTask = task === "shadow" ? "review" : task;
+    const overlay = request.config.prompts?.[task] ?? request.config.prompts?.[promptTask];
+    if (overlay) {
       const entry = tree.get(checkedPath(overlay));
       require(entry, "Configured Markdown prompt does not exist");
       request.overlay = api.text(entry, 12_000);
       request.overlay_blob = entry.sha;
     }
-    const override = request.config.prompt_overrides?.[task];
-    if (override && task !== "evidence") {
+    const override = request.config.prompt_overrides?.[task] ?? request.config.prompt_overrides?.[promptTask];
+    if (override) {
       const entry = tree.get(checkedPath(override));
       require(entry, "Configured Markdown prompt override does not exist");
       request.prompt_override = api.text(entry, 16_000);
