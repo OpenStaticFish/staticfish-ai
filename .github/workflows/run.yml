@@ -54,6 +54,11 @@ on:
         required: false
       TS_AUDIENCE:
         required: false
+      # Resolved from the protected environment; protected callers omit these.
+      CLI_PROXY_API_KEY:
+        required: false
+      STATICFISH_APP_PRIVATE_KEY:
+        required: false
 
 permissions: {}
 
