@@ -4,6 +4,25 @@ import { gh } from "./github";
 import type { PullRequest } from "./github";
 import { env, InputError, require } from "./runtime";
 
+export const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+
+export function sensitivePath(path: string): boolean {
+  const parts = path.toLowerCase().split("/");
+  return parts.some((part) => /^(?:\.\.|\.git|\.ssh|secrets|prometheus-secrets|credentials|runtime|id_(?:rsa|ed25519|ecdsa|dsa))$|^\.(?:env|terraform)/.test(part))
+    || /\.(?:vault|tfvars|tfstate|tfplan|pem|key|p12|pfx|kdbx|sqlite3?|db|jar|zip|tgz|gz)(?:\.|$)|-evidence\.json$/.test(parts.at(-1)!);
+}
+
+export function filterDiff(diff: string) {
+  const sections = diff.split(/(?=^diff --git )/m);
+  const patches = sections.filter((section) => {
+    // Reject quoted and ambiguous path headers. Check both sides of a rename.
+    const paths = /^diff --git a\/([A-Za-z0-9_@./-]+) b\/([A-Za-z0-9_@./-]+)\r?\n/.exec(section);
+    return paths && !sensitivePath(paths[1]!) && !sensitivePath(paths[2]!)
+      && /^@@ /m.test(section) && !privateKey.test(section) && !section.includes("\0");
+  });
+  return { diff: patches.join(""), omitted_files: sections.length - patches.length };
+}
+
 function complete(diff: string, pr: PullRequest): boolean {
   let files = 0;
   let inHunk = false;

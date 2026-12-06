@@ -34,6 +34,13 @@ on:
       tailscale:
         type: boolean
         default: false
+      tailscale-tag:
+        description: The one tag requested from the caller's restricted federated identity
+        type: string
+        default: tag:ci
+      environment:
+        description: Protected caller environment for inference and publishing credentials
+        type: string
     secrets:
       PROXY_BASE_URL:
         required: false
@@ -46,6 +53,11 @@ on:
       TS_CLIENT_ID:
         required: false
       TS_AUDIENCE:
+        required: false
+      # Resolved from the protected environment; protected callers omit these.
+      CLI_PROXY_API_KEY:
+        required: false
+      STATICFISH_APP_PRIVATE_KEY:
         required: false
 
 permissions: {}
@@ -99,10 +111,11 @@ jobs:
           retention-days: 1
 
   infer:
-    if: needs.prepare.outputs.ready == 'true'
+    if: needs.prepare.outputs.ready == 'true' && inputs.task != 'evidence'
     needs: prepare
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
       id-token: write
@@ -123,23 +136,27 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: ${{ runner.temp }}/staticfish
-      - if: inputs.task != 'evidence'
-        run: bun install --global --trust @opencode/cli@2.3.0
-      - if: inputs.task != 'evidence' && inputs.tailscale
+      - run: bun install --global --trust @opencode/cli@2.3.0
+      - if: inputs.tailscale
+        name: Validate enrollment tag
+        env:
+          TAILSCALE_TAG: ${{ inputs.tailscale-tag }}
+        run: '[[ "$TAILSCALE_TAG" =~ ^tag:[a-zA-Z][a-zA-Z0-9-]*$ ]]'
+      - if: inputs.tailscale
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
-          oauth-client-id: ${{ secrets.TS_CLIENT_ID }}
-          audience: ${{ secrets.TS_AUDIENCE }}
-          tags: tag:ci
+          oauth-client-id: ${{ inputs.environment == '' && secrets.TS_CLIENT_ID || vars.STATICFISH_TS_CLIENT_ID }}
+          audience: ${{ inputs.environment == '' && secrets.TS_AUDIENCE || vars.STATICFISH_TS_AUDIENCE }}
+          tags: ${{ inputs.tailscale-tag }}
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
           args: --shields-up
           use-cache: 'false'
           log-mode: quiet
       - env:
-          PROXY_BASE_URL: ${{ secrets.PROXY_BASE_URL }}
-          PROXY_KEY: ${{ secrets.PROXY_KEY }}
+          PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL }}
+          PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
         run: bun --no-env-file scripts/staticfish.ts infer
       - if: always() && steps.tailnet.outcome == 'success'
         run: sudo -n tailscale logout
@@ -157,6 +174,7 @@ jobs:
     needs: [prepare, infer]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
       issues: read
@@ -185,8 +203,8 @@ jobs:
         id: app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ secrets.APP_ID }}
-          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          app-id: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
+          private-key: ${{ inputs.environment == '' && secrets.APP_PRIVATE_KEY || secrets.STATICFISH_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: ${{ steps.plan.outputs.issues }}

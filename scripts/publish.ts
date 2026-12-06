@@ -1,8 +1,8 @@
 import type { Plan, Request } from "./contracts";
-import { GitHub, gh, writePermissions } from "./github";
+import { GitHub, gh, issueText, writePermissions } from "./github";
 import type { Comment, Issue, PullRequest } from "./github";
 import { digest, env, loadJson, output, readRequest, readState, require } from "./runtime";
-import { validate } from "./validate";
+import { triageLabels, validate } from "./validate";
 
 const commitMutation = `
 mutation($input: CreateCommitOnBranchInput!) {
@@ -10,13 +10,14 @@ mutation($input: CreateCommitOnBranchInput!) {
 }
 `;
 
-function checkCurrent(api: GitHub, request: Request, plan: Plan): void {
+function checkCurrent(api: GitHub, request: Request, plan: Plan): Issue | undefined {
   require(api.repo === request.repo && request.run_id === env("GITHUB_RUN_ID"),
     "Run context does not match publication target");
   if (request.head) {
     require(request.number && request.base, "Missing review target");
     const pr = api.get<PullRequest>(`/pulls/${request.number}`);
-    require(pr.state === "open" && !pr.draft && pr.head.repo?.full_name === api.repo
+    require(pr.state === "open" && !pr.locked && !pr.draft && pr.head.repo?.full_name === api.repo
+      && pr.base.repo?.full_name === api.repo
       && pr.base.ref === (request.base_ref ?? request.default)
       && pr.base.sha === request.base && pr.head.sha === request.head,
     "PR revision changed; run again on the current revision");
@@ -30,9 +31,14 @@ function checkCurrent(api: GitHub, request: Request, plan: Plan): void {
     const comment = api.get<Comment>(`/issues/comments/${request.comment_id}`);
     require(comment.user.login === request.actor && digest(comment.body) === request.comment_digest,
       "Request changed after inference");
-  } else if (plan.kind === "comment") {
-    require(request.number && api.get<Issue>(`/issues/${request.number}`).state === "open", "Issue is closed");
   }
+  if (plan.kind !== "triage" && (plan.kind !== "comment" || request.head)) return;
+  require(request.number, "Missing issue number");
+  const issue = api.get<Issue>(`/issues/${request.number}`);
+  require(issue.state === "open" && !issue.locked && !issue.pull_request, "Issue is no longer open for triage or replies");
+  require(!request.issue_digest || request.issue_digest === digest(issueText(issue)),
+    "Issue text changed; run again with the current issue");
+  return issue;
 }
 
 export function publicationPlan(): void {
@@ -43,7 +49,7 @@ export function publicationPlan(): void {
   const { kind } = plan;
   output("write", "true");
   const commentsOnPr = Boolean(request.head) && (kind === "review" || kind === "comment");
-  output("issues", kind === "audit" || (kind === "comment" && !commentsOnPr)
+  output("issues", kind === "audit" || kind === "triage" || (kind === "comment" && !commentsOnPr)
     ? "write" : request.comment_id ? "read" : "");
   // GitHub treats conversation comments on a PR as pull request writes for App tokens.
   output("pulls", kind === "patch" || commentsOnPr ? "write" : "");
@@ -131,8 +137,8 @@ export function publish(): void {
   const request = readRequest();
   const plan = validate(request, readState("result.json"));
   const api = new GitHub(env("GITHUB_REPOSITORY"));
-  checkCurrent(api, request, plan);
   if (plan.kind === "skip") return;
+  const issue = checkCurrent(api, request, plan);
   const bot = env("APP_BOT");
   switch (plan.kind) {
     case "review":
@@ -150,6 +156,14 @@ export function publish(): void {
     case "audit":
       publishAudit(api, request, plan, bot);
       break;
+    case "triage": {
+      require(issue && request.data.label_catalog, "Missing issue or catalog");
+      const labels = triageLabels(request.data.label_catalog, plan.labels, (issue.labels ?? []).map(({ name }) => name))
+        .filter((name) => api.maybeGet(`/labels/${encodeURIComponent(name)}`) !== null);
+      if (labels.length) api.write(`/issues/${issue.number}/labels`, { labels });
+      if (plan.body) publishComment(api, request, { kind: "comment", body: plan.body }, bot);
+      break;
+    }
     case "patch":
       publishPatch(api, request, plan, bot);
       break;

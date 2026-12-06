@@ -15,6 +15,7 @@ const paths = z.array(z.string());
 const percentage = z.number().int().min(0).max(100);
 const id = z.number().int().positive();
 const strings = z.record(z.string(), z.string());
+export const labelCatalog = z.record(z.string(), strings);
 const jsonCheck = z.json();
 type JsonValue = z.infer<typeof jsonCheck>;
 // Validate without normalizing catalog objects; even unusual keys are existing translations.
@@ -30,7 +31,9 @@ export const policy = z.object({
   })]).nullish(),
   review_verdict_json: z.boolean().optional(),
   review_authors: paths.optional(),
+  safe_markdown: z.boolean().optional(),
   triage_min_days: z.number().int().min(0).max(3650).optional(),
+  triage_label_catalog: z.string().optional(),
   context_paths: paths.optional(),
   slash_edit_paths: paths.optional(),
   slash_max_hunks: z.number().int().min(1).max(20).optional(),
@@ -65,6 +68,7 @@ export const requestSchema = z.object({
   actor: z.string().optional(),
   comment_id: id.optional(),
   comment_digest: z.string().optional(),
+  issue_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   edit_path: z.string().optional(),
   data: z.object({
     title: z.string().optional(),
@@ -75,6 +79,8 @@ export const requestSchema = z.object({
     diff: z.string().optional(),
     previous_reviews: paths.optional(),
     labels: paths.optional(),
+    label_catalog: labelCatalog.optional(),
+    omitted_files: z.number().int().nonnegative().optional(),
     related_items: z.array(z.record(z.string(), z.json())).optional(),
     instruction: z.string().optional(),
     path: z.string().optional(),
@@ -99,6 +105,7 @@ export const answerSchemas = {
     medium: percentage,
   }),
   comment: z.strictObject({ body: z.string() }),
+  triage: z.strictObject({ body: z.string(), labels: paths }),
   audit: z.strictObject({
     title: z.string(),
     body: z.string(),
@@ -114,5 +121,6 @@ export type Plan =
   | { kind: "skip" }
   | { kind: "review"; body: string; gate: boolean; passes: boolean }
   | { kind: "comment"; body: string }
+  | { kind: "triage"; body: string; labels: string[] }
   | { kind: "audit"; title: string; body: string; key: string }
   | { kind: "patch"; title: string; body: string; key: string; changes: Record<string, string> };
