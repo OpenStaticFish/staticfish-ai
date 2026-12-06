@@ -84,7 +84,7 @@ export function infer(): void {
       } },
       update: "disable", formatter: false, snapshots: false,
       permissions: [{ action: "*", resource: "*", effect: "deny" }],
-      policies: ["tool.use", "mcp.use", "plugin.use", "provider.use"]
+      policies: ["tool.use", "mcp.use", "plugin.use", "skill.use", "websearch.use", "provider.use"]
         .map((action) => ({ action, resource: "*", effect: "deny" }))
         .concat({ action: "provider.use", resource: provider, effect: "allow" }),
     };
@@ -98,7 +98,9 @@ export function infer(): void {
           XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
       });
       require(result.success, "OpenCode failed; verify the provider and proxy configuration");
-      return result.stdout.toString().trim();
+      const text = result.stdout.toString().trim();
+      require(!text.includes(key), "OpenCode returned an unsafe response");
+      return text;
     }
     function runJson(input: Request, pass?: ReviewPass): unknown {
       const prompt = promptFor(input, pass);

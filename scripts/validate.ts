@@ -4,9 +4,13 @@ import { answerSchemas, textLimit } from "./contracts";
 import type { Plan, Request } from "./contracts";
 import { byteCount, checkedPath, digest, parse, require } from "./runtime";
 
-function display(text: string, limit: number): string {
+function display(text: string, limit: number, safeMarkdown = false): string {
   require(text.trim() && byteCount(text) <= limit && !/[\x00-\x08\x0b-\x1f\x7f]/.test(text),
     "Invalid output text");
+  if (safeMarkdown) {
+    return text.replace(/[\\[<&]/g, "\\$&")
+      .replace(/@(?=[a-z0-9_-])|#(?=[0-9])|\b(?:https?|ftp)(?=:\/\/)|\bwww(?=\.)/gi, "$&\u200b");
+  }
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll("@", "&#64;");
 }
 
@@ -61,7 +65,7 @@ function validateReview(request: Request, result: unknown): Plan {
       && (gate.block_at === "critical" || high === 0)
       && (gate.block_at !== "medium" || medium === 0)
     : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
-  let markdown = display(body, textLimit);
+  let markdown = display(body, textLimit, request.config.safe_markdown);
   if (request.config.review_verdict_json) {
     require(!/```|~~~|reviewed_sha/i.test(body), "Put the verdict fields outside the Markdown body; use no fences");
     const verdict = {
@@ -143,11 +147,11 @@ export function validate(request: Request, result: unknown): Plan {
     require(labels.length <= 100, "Too many labels in triage response");
     const selected = triageLabels(request.data.label_catalog, labels, []);
     if (!body.trim() && !selected.length) return { kind: "skip" };
-    return { kind: "triage", body: body.trim() ? display(body, 12_000) : "", labels: selected };
+    return { kind: "triage", body: body.trim() ? display(body, 12_000, request.config.safe_markdown) : "", labels: selected };
   }
   if (task === "triage" || (task === "slash" && !request.edit_path)) {
     const { body } = parse(answerSchemas.comment, result, "Expected only a Markdown body");
-    return { kind: "comment", body: display(body, 12_000) };
+    return { kind: "comment", body: display(body, 12_000, request.config.safe_markdown) };
   }
   if (task === "audit") return validateAudit(request, result);
   if (task === "slash" && request.edit_path) return validateEdit(request, request.edit_path, result);

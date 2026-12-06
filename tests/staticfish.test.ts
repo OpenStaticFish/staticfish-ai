@@ -543,3 +543,37 @@ test("review excludes sensitive renames, private key patches, and binary section
     + "diff --git a/image.png b/image.png\nBinary files differ\n";
   expect(filterDiff(diff)).toEqual({ diff: normal, omitted_files: 3 });
 });
+
+test("triage adds only available labels against the live issue and rejects changed issue text", () => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-triage-publish-"));
+  try {
+    const work = join(directory, "staticfish");
+    mkdirSync(work);
+    const request: Request = { ...baseRequest, task: "triage", number: 2, issue_digest: digest('["Disk move",""]'),
+      data: { label_catalog: { type: { maintenance: "", bug: "" }, topics: { proxmox: "", pfsense: "", absent: "" } } } };
+    writeFileSync(join(work, "request.json"), JSON.stringify(request));
+    writeFileSync(join(work, "result.json"), JSON.stringify({ body: "", labels: ["maintenance", "pfsense", "absent"] }));
+    writeFileSync(join(directory, "gh"), `#!/bin/sh
+case "$2" in
+  */issues/2) printf '{"number":2,"title":"%s","state":"open","labels":[{"name":"bug"},{"name":"proxmox"}]}\\n' "$ISSUE_TITLE" ;;
+  */labels/pfsense) printf '{"name":"pfsense"}\\n' ;;
+  */labels/absent) echo 'HTTP 404' >&2; echo '(HTTP 404)' >&2; exit 1 ;;
+  */issues/2/labels) cat >> "$WRITES" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o700 });
+    const writes = join(directory, "writes");
+    const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+      GITHUB_REPOSITORY: request.repo, GITHUB_RUN_ID: request.run_id,
+      APP_BOT: "staticfish-ai[bot]", WRITES: writes };
+    const publish = (title: string) => Bun.spawnSync([process.execPath, "--no-env-file", cli, "publish"], {
+      env: { ...env, ISSUE_TITLE: title }, stderr: "pipe",
+    });
+    expect(publish("Changed title").stderr.toString()).toContain("Issue text changed");
+    expect(Bun.file(writes).size).toBe(0);
+    expect(publish("Disk move").exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(writes, "utf8"))).toEqual({ labels: ["pfsense"] });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

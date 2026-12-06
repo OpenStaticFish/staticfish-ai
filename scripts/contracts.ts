@@ -31,6 +31,7 @@ export const policy = z.object({
   })]).nullish(),
   review_verdict_json: z.boolean().optional(),
   review_authors: paths.optional(),
+  safe_markdown: z.boolean().optional(),
   triage_min_days: z.number().int().min(0).max(3650).optional(),
   triage_label_catalog: z.string().optional(),
   context_paths: paths.optional(),

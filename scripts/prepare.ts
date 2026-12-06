@@ -175,15 +175,23 @@ function sourceExcerpt(api: GitHub, tree: Map<string, BlobEntry>, paths: string[
   for (const path of [...tree.keys()].sort()) {
     if (entries.length >= 30) break;
     const entry = tree.get(path)!;
+    const excerptLimit = Math.min(textLimit, 100_000 - size);
+    if (excerptLimit < 30) break;
+    const explicit = prefixes.includes(path);
+    const fileLimit = explicit ? 64_000 : excerptLimit;
     if (!prefixes.some((prefix) => within(path, prefix))
-      || sensitivePath(path) || entry.size > textLimit || size + entry.size > 100_000) {
+      || (!explicit && path.split("/").some((part) => part.startsWith(".")))
+      || sensitivePath(path) || entry.size > fileLimit) {
       continue;
     }
     try {
-      const content = api.text(entry);
+      const content = api.text(entry, fileLimit);
       if (privateKey.test(content) || content.includes("\0")) continue;
-      entries.push([path, content]);
-      size += entry.size;
+      const excerpt = entry.size <= excerptLimit ? content
+        : new TextDecoder().decode(Buffer.from(content).subarray(0, excerptLimit - 30)).replace(/\uFFFD$/, "")
+          + "\n[File excerpt truncated]";
+      entries.push([path, excerpt]);
+      size += byteCount(excerpt);
     } catch (error) {
       if (!(error instanceof TypeError)) throw error;
     }
