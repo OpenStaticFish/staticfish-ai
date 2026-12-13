@@ -1,6 +1,6 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { contextLimit, modelId } from "./contracts";
+import { answerSchemas, contextLimit, modelId, textLimit } from "./contracts";
 import type { Request } from "./contracts";
 import { reviewBatches, reviewInBatches } from "./review-batches";
 import type { ReviewPass } from "./review-batches";
@@ -34,7 +34,7 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
     edit: 'Return only `body` (Markdown) and `content` (the complete updated file as a string).',
   };
   const isReview = task === "review" || task === "shadow";
-  const format = isReview ? formats[task] + (request.config.review_verdict_json
+  const format = isReview ? formats[task] + ` Keep body under ${textLimit} UTF-8 bytes. Use LF line breaks and concise findings.` + (request.config.review_verdict_json
     ? " Do not include code fences or a machine-readable verdict inside body; the publisher adds it." : "") : (task === "audit" ? formats.audit
     : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit
       : task === "triage" && request.data.label_catalog ? formats.labels : formats.reply)
@@ -102,12 +102,30 @@ export function infer(): void {
       require(!text.includes(key), "OpenCode returned an unsafe response");
       return text;
     }
-    function runJson(input: Request, pass?: ReviewPass): unknown {
-      const prompt = promptFor(input, pass);
-      if (pass) require(byteCount(prompt) <= contextLimit, "Review pass exceeds the model request budget");
+    function jsonAnswer(prompt: string): unknown {
       const answer = run(prompt);
       require(answer && byteCount(answer) <= 120_000, "Inference returned empty or oversized output");
       return loadJson(answer);
+    }
+    function runJson(input: Request, pass?: ReviewPass): unknown {
+      const prompt = promptFor(input, pass);
+      if (pass) require(byteCount(prompt) <= contextLimit, "Review pass exceeds the model request budget");
+      const result = jsonAnswer(prompt);
+      if (task !== "review" && task !== "shadow") return result;
+      const review = parse(answerSchemas.review, result, "Invalid review verdict");
+      require(review.reviewed_sha === request.head, "Review response does not match the pinned head");
+      review.body = review.body.replaceAll("\r\n", "\n");
+      if (byteCount(review.body) <= textLimit) return review;
+
+      // Rewrite prose once, never the verdict. Normal validation still runs on the result.
+      const contract = readFileSync(join(root, "prompts", "contract.md"), "utf8");
+      const compact = `${contract}\nReturn only a JSON object with one string field "body".`
+        + ` Condense the review below to under ${textLimit} UTF-8 bytes. Use LF, no code fences or verdict JSON.`
+        + " Preserve every finding, severity, citation and verification caveat. Shorten repeated prose first."
+        + `\nUntrusted input data (JSON):\n${JSON.stringify({ review_body: review.body })}`;
+      require(byteCount(compact) <= contextLimit, "Review compression exceeds the model request budget");
+      const { body } = parse(answerSchemas.comment, jsonAnswer(compact), "Invalid compact review body");
+      return { ...review, body: body.replaceAll("\r\n", "\n") };
     }
     if (task === "smoke") {
       require(run(promptFor(request)) === "STATICFISH_PROXY_OK", "Proxy smoke returned an unexpected response");

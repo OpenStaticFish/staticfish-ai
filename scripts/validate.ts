@@ -5,8 +5,9 @@ import type { Plan, Request } from "./contracts";
 import { byteCount, checkedPath, digest, parse, require } from "./runtime";
 
 function display(text: string, limit: number, safeMarkdown = false): string {
-  require(text.trim() && byteCount(text) <= limit && !/[\x00-\x08\x0b-\x1f\x7f]/.test(text),
-    "Invalid output text");
+  require(text.trim(), "Output text is blank");
+  require(byteCount(text) <= limit, `Output text exceeds ${limit} UTF-8 bytes`);
+  require(!/[\x00-\x08\x0b-\x1f\x7f]/.test(text), "Output text contains a control character");
   if (safeMarkdown) {
     return text.replace(/[\\[<&]/g, "\\$&")
       .replace(/@(?=[a-z0-9_-])|#(?=[0-9])|\b(?:https?|ftp)(?=:\/\/)|\bwww(?=\.)/gi, "$&\u200b");

@@ -132,6 +132,9 @@ test("review gate stays bound to the exact head and validates the verdict", () =
   expect(validate(request, { ...review, recommendation: "MERGE WITH FIXES" })).toMatchObject({ passes: false });
   expect(() => validate(request, { ...review, reviewed_sha: "b".repeat(40) })).toThrow("pinned head");
   expect(() => validate(request, { ...review, confidence: "100" })).toThrow("Invalid review verdict");
+  expect(() => validate(request, { ...review, body: " \n" })).toThrow("blank");
+  expect(() => validate(request, { ...review, body: "bad\x00text" })).toThrow("control character");
+  expect(() => validate(request, { ...review, body: "é".repeat(12001) })).toThrow("24000 UTF-8 bytes");
 });
 
 test("a severity-based gate uses only the configured confidence and finding cutoff", () => {
@@ -195,9 +198,12 @@ const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
 const verdict = { body: "Needs a fix.", reviewed_sha: "${head}", recommendation: "MERGE WITH FIXES",
   confidence: 85, critical: 0, high: 0, medium: 1 };
-if (data.batch_reviews) {
+if (data.review_body) {
+  if (data.review_body !== "é".repeat(12001)) process.exit(1);
+  console.log(JSON.stringify({ body: "Needs a fix." }));
+} else if (data.batch_reviews) {
   if (data.diff || data.batch_reviews.map((item) => item.body).join(",") !== "${files.join(",")}") process.exit(1);
-  if (!${weaker}) console.log(JSON.stringify(verdict));
+  if (!${weaker}) console.log(JSON.stringify({ ...verdict, body: "é".repeat(12001) }));
   else console.log(JSON.stringify({ ...verdict, body: "Ready.", recommendation: "MERGE", medium: 0 }));
 } else {
   const file = /^diff --git a\\/(\\w+)/.exec(data.diff)?.[1];
