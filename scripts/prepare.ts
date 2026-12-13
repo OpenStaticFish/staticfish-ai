@@ -258,9 +258,12 @@ function catalogContext(api: GitHub, request: Request, tree: Map<string, BlobEnt
     const sourceEntry = tree.get(source);
     require(!sources.has(target) && target.endsWith(".json") && source.endsWith(".json")
       && targetEntry && sourceEntry, "Invalid source/target JSON catalog pair");
-    return [target, { before: loadJson(api.text(targetEntry)), source: loadJson(api.text(sourceEntry)) }];
+    // The full pinned originals stay in the artifact, not in a single model request.
+    const catalogLimit = 6_000_000;
+    return [target, { before: loadJson(api.text(targetEntry, catalogLimit)), source: loadJson(api.text(sourceEntry, catalogLimit)) }];
   }));
-  return parse(requestSchema.shape.data, { catalogs }, "Invalid translation catalogs");
+  require(byteCount(JSON.stringify(catalogs)) <= 20_000_000, "Translation catalogs exceed the artifact size limit");
+  return parse(requestSchema.shape.data, { catalogs, catalog_batched: true }, "Invalid translation catalogs");
 }
 
 function collect(api: GitHub, event: Event, request: Request, tree: Map<string, BlobEntry>): Request["data"] | null {
@@ -354,7 +357,7 @@ export function prepare(): void {
       request.prompt_override_blob = entry.sha;
     }
   }
-  const { diff: _diff, ...metadata } = request.data;
+  const { diff: _diff, catalogs: _catalogs, ...metadata } = request.data;
   require(byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
     "Request metadata exceeds the context budget");
   saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));

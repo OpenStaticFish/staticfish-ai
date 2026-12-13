@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { structuredPatch } from "diff";
+import { catalogBatches, mergeCatalog } from "./catalog-batches";
 import { answerSchemas, textLimit } from "./contracts";
 import type { Plan, Request } from "./contracts";
 import { byteCount, checkedPath, digest, parse, require } from "./runtime";
@@ -33,12 +34,21 @@ function placeholders(text: string) {
     (match) => match[1] ?? match[0]).sort();
 }
 
+function preservesExisting(before: unknown, after: unknown): boolean {
+  if (before && typeof before === "object" && !Array.isArray(before)) {
+    return Boolean(after && typeof after === "object" && !Array.isArray(after)
+      && Object.entries(before).every(([key, value]) => Object.hasOwn(after, key)
+        && preservesExisting(value, (after as Record<string, unknown>)[key])));
+  }
+  return isDeepStrictEqual(before, after);
+}
+
 export function changedCatalog(before: unknown, source: unknown, after: unknown, mode: "i18n-missing" | "i18n-quality"): boolean {
   const old = catalogLeaves(before);
   const english = catalogLeaves(source);
   const next = catalogLeaves(after);
   if (mode === "i18n-missing") {
-    require([...old].every(([key, value]) => next.has(key) && isDeepStrictEqual(next.get(key), value)),
+    require(preservesExisting(before, after),
       "Missing-key mode changed an existing translation");
   } else {
     require(old.size === next.size && [...old.keys()].every((key) => next.has(key)),
@@ -139,9 +149,47 @@ function validateCatalogs(request: Request, mode: "i18n-missing" | "i18n-quality
     changes, key: request.revision };
 }
 
+function validateCatalogBatches(request: Request, mode: "i18n-missing" | "i18n-quality", result: unknown): Plan {
+  require(result !== null && typeof result === "object" && !Array.isArray(result)
+    && Object.keys(result).length === 1 && Object.hasOwn(result, "catalog_batches")
+    && Array.isArray((result as { catalog_batches?: unknown }).catalog_batches), "Invalid catalog batch results");
+  const results = (result as { catalog_batches: unknown[] }).catalog_batches;
+  const batches = catalogBatches(request);
+  require(results.length === batches.length, "Incomplete catalog batch results");
+  const originals = request.data.catalogs ?? {};
+  const merged = structuredClone(originals);
+  for (let index = 0; index < batches.length; index++) {
+    const batch = batches[index]!;
+    const answer = results[index];
+    const plan = answerSchemas.skip.safeParse(answer).success ? { kind: "skip" as const }
+      : validateCatalogs(batch, mode, answer);
+    if (plan.kind !== "patch") continue;
+    for (const [path, content] of Object.entries(plan.changes)) {
+      const target = merged[path];
+      const subset = batch.data.catalogs?.[path];
+      require(target && subset && target.before && typeof target.before === "object" && !Array.isArray(target.before),
+        "Invalid catalog batch target");
+      mergeCatalog(target.before as Record<string, unknown>, subset.source, JSON.parse(content));
+    }
+  }
+  const changes: Record<string, string> = {};
+  for (const [path, catalog] of Object.entries(merged)) {
+    const original = originals[path]!;
+    if (changedCatalog(original.before, original.source, catalog.before, mode)) {
+      changes[path] = `${JSON.stringify(catalog.before, null, 2)}\n`;
+    }
+  }
+  if (!Object.keys(changes).length) return { kind: "skip" };
+  return { kind: "patch", body: `Updated translations across ${batches.length} validated batches.`,
+    title: `${mode}: update catalogs`, changes, key: request.revision };
+}
+
 export function validate(request: Request, result: unknown): Plan {
   const task = request.task;
   if (task === "review" || task === "shadow") return validateReview(request, result);
+  if ((task === "i18n-missing" || task === "i18n-quality") && request.data.catalog_batched) {
+    return validateCatalogBatches(request, task, result);
+  }
   if (answerSchemas.skip.safeParse(result).success) return { kind: "skip" };
   if (task === "triage" && request.data.label_catalog) {
     const { body, labels } = parse(answerSchemas.triage, result, "Expected a catalog label decision");

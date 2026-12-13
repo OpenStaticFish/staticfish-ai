@@ -29,7 +29,7 @@ Inference and publication run separately. Inference receives only the task conte
 
 - Reviews use the full pinned diff. If the compare API cannot supply it, preparation fetches the pinned commits into a bare repository and computes the diff there. Large diffs are split across model calls and consolidated into one verdict; interactions spanning batches may be harder to verify. There is no whole-PR diff size cutoff, but reviews still depend on model request budgets and workflow runtime. Incremental review is not implemented. Evidence-only runs report metadata for same-repository Actions run and artifact links, not capture/job matching or media verification.
 - Slash commands listen to issue comments and PR conversation comments. Inline diff comments use a PR merge-ref event; support would need a separate trusted event handoff.
-- Translation inputs are bounded JSON source/target file pairs. Combined multi-locale files (for example, a widget catalog that stores every locale in one JSON file) need an adapter. Large catalog sets can be split across separate calls.
+- Translation inputs are bounded JSON source/target file pairs, split into key-path batches. Individual files, catalog artifacts, model requests, and workflow runtime still have limits. Combined multi-locale files (for example, a widget catalog that stores every locale in one JSON file) need an adapter.
 - The status publisher writes completed statuses after a valid review. It does not write a pending or failure status when inference itself fails, and it does not invalidate a previous status for the same head if only the base advanced. Treat it as advisory until those cases have been exercised and the repository’s ruleset handles them.
 
 ## Optional integrations

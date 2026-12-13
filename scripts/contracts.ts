@@ -89,6 +89,7 @@ export const requestSchema = z.object({
     target: z.string().optional(),
     open_titles: paths.optional(),
     catalogs: z.record(z.string(), z.object({ before: jsonValue, source: jsonValue })).optional(),
+    catalog_batched: z.boolean().optional(),
   }),
 });
 export type Request = z.infer<typeof requestSchema>;

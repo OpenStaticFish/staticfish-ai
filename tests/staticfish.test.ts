@@ -3,12 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requestSchema } from "../scripts/contracts";
+import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
 import { reviewBatches } from "../scripts/review-batches";
 import { filterDiff } from "../scripts/review-diff";
-import { checkedPath, digest, loadJson } from "../scripts/runtime";
+import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, triageLabels, validate } from "../scripts/validate";
 
 const head = "a".repeat(40);
@@ -355,6 +356,134 @@ test("catalog proposals preserve keys that match JavaScript Object properties", 
   expect(plan.kind).toBe("patch");
   if (plan.kind !== "patch") throw new Error("Expected a patch");
   expect(loadJson(plan.changes[path]!)).toEqual({ ...before, constructor: "Constructeur" });
+});
+
+test.each(["i18n-missing", "i18n-quality"] as const)(
+  "large %s catalogs are batched, revalidated and merged atomically", (mode) => {
+    const directory = mkdtempSync(join(tmpdir(), "staticfish-large-catalog-"));
+    try {
+      const path = "locales/fr.json";
+      const sourcePath = "locales/en.json";
+      const sourceStrings = Object.fromEntries(Array.from({ length: 3200 }, (_, i) =>
+        [`key${String(i).padStart(4, "0")}`, `Hello {name} ${"é".repeat(45)} ${i}`]));
+      const source = { nested: sourceStrings, metadata: { version: 2 }, empty: { welcome: "Hi {name}" } };
+      const before = { nested: mode === "i18n-quality"
+        ? Object.fromEntries(Object.keys(sourceStrings).map((key) => [key, "Old {name}"]))
+        : { key0000: "Déjà {name}" }, metadata: { version: 1 }, empty: {} };
+      expect(byteCount(JSON.stringify(source))).toBeGreaterThan(240_000);
+      const config = JSON.stringify({ catalogs: { [path]: sourcePath } });
+      const blobs = { ["b".repeat(40)]: config, ["c".repeat(40)]: JSON.stringify(before),
+        ["d".repeat(40)]: JSON.stringify(source) };
+      const entries = [
+        { path: ".github/staticfish-ai.json", sha: "b".repeat(40), size: byteCount(config), mode: "100644" },
+        { path, sha: "c".repeat(40), size: byteCount(JSON.stringify(before)), mode: "100644" },
+        { path: sourcePath, sha: "d".repeat(40), size: byteCount(JSON.stringify(source)), mode: "100644" },
+      ];
+      writeFileSync(join(directory, "blobs.json"), JSON.stringify(blobs));
+      writeFileSync(join(directory, "event.json"), JSON.stringify({ repository: { default_branch: "main" } }));
+      writeFileSync(join(directory, "gh"), `#!${process.execPath}
+const endpoint = process.argv[3];
+if (endpoint.includes("/git/trees/")) console.log(JSON.stringify({ tree: ${JSON.stringify(entries)} }));
+else if (endpoint.includes("/git/blobs/")) {
+  const blobs = await Bun.file(${JSON.stringify(join(directory, "blobs.json"))}).json();
+  const content = blobs[endpoint.split("/").at(-1)];
+  if (!content) process.exit(1);
+  console.log(JSON.stringify({ content: Buffer.from(content).toString("base64") }));
+} else process.exit(1);
+`, { mode: 0o700 });
+      writeFileSync(join(directory, "opencode"), `#!${process.execPath}
+const prompt = await Bun.stdin.text();
+if (Buffer.byteLength(prompt) > 240000) process.exit(1);
+const counter = ${JSON.stringify(join(directory, "counter"))};
+const count = (await Bun.file(counter).exists() ? Number(await Bun.file(counter).text()) : 0) + 1;
+await Bun.write(counter, String(count));
+if (await Bun.file(${JSON.stringify(join(directory, "fail"))}).exists() && count === 2) process.exit(1);
+const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+const [path, pair] = Object.entries(data.catalogs)[0];
+const translate = (value) => Object.fromEntries(Object.entries(value).map(([key, item]) =>
+  [key, typeof item === "string" ? "Traduit " + item : translate(item)]));
+const updated = translate(${mode === "i18n-missing" ? "pair.source" : "pair.before"});
+console.log(JSON.stringify({ body: "Translated.", catalogs: { [path]: updated } }));
+`, { mode: 0o700 });
+      const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+        GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
+        TASK: mode, PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json",
+        GITHUB_EVENT_PATH: join(directory, "event.json"), GITHUB_EVENT_NAME: "workflow_dispatch",
+        GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, SHARED_SHA: head,
+        GITHUB_STEP_SUMMARY: join(directory, "summary"), PROXY_BASE_URL: "https://test.invalid/v1",
+        PROXY_KEY: "fixture-proxy-key" };
+      const command = [process.execPath, "--no-env-file", cli];
+      const prepared = Bun.spawnSync([...command, "prepare"], { env, stderr: "pipe" });
+      expect(prepared.stderr.toString()).toBe("");
+      expect(prepared.exitCode).toBe(0);
+      const work = join(directory, "staticfish");
+      const request = requestSchema.parse(loadJson(readFileSync(join(work, "request.json"), "utf8")));
+      const batches = catalogBatches(request);
+      expect(batches.length).toBeGreaterThan(2);
+      expect(catalogBatches(request)).toEqual(batches);
+      for (const batch of batches) expect(byteCount(promptFor(batch))).toBeLessThanOrEqual(240_000);
+      const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+      expect(inferred.stderr.toString()).toBe("");
+      expect(inferred.exitCode).toBe(0);
+      const result = loadJson(readFileSync(join(work, "result.json"), "utf8")) as { catalog_batches: unknown[] };
+      expect(result.catalog_batches.length).toBe(batches.length);
+      expect(() => validate(request, { catalog_batches: result.catalog_batches.slice(1) })).toThrow("Incomplete");
+      const plan = validate(request, result);
+      expect(plan.kind).toBe("patch");
+      if (plan.kind !== "patch") throw new Error("Expected a patch");
+      const updated = loadJson(plan.changes[path]!) as typeof before;
+      expect(updated.metadata).toEqual(before.metadata);
+      expect(updated.nested.key0000).toBe(mode === "i18n-missing" ? "Déjà {name}" : "Traduit Old {name}");
+      expect(updated.nested.key3199).toContain("{name}");
+      expect(updated.empty).toEqual(mode === "i18n-missing" ? { welcome: "Traduit Hi {name}" } : {});
+
+      // A later failed run must not leave a previous, potentially publishable result behind.
+      writeFileSync(join(directory, "counter"), "0");
+      writeFileSync(join(directory, "fail"), "");
+      const failed = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+      expect(failed.exitCode).toBe(1);
+      expect(Bun.file(join(work, "result.json")).size).toBe(0);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+test("catalog batches reject out-of-scope changes, placeholder damage and oversized entries", () => {
+  const request: Request = { ...baseRequest, task: "i18n-missing", data: { catalog_batched: true,
+    catalogs: { "fr.json": { before: {}, source: { a: "Hello {name}", b: "Welcome" } } } } };
+  expect(() => validate(request, { catalog_batches: [{ body: "Bad", catalogs: { "fr.json": { a: "Hi {other}" } } }] }))
+    .toThrow("placeholders");
+  expect(() => validate(request, { catalog_batches: [{ body: "Bad", catalogs: { "fr.json": { extra: "Extra" } } }] }))
+    .toThrow("source key");
+  expect(() => validate(request, { skip: true })).toThrow("batch results");
+  const oversized: Request = { ...request, data: { ...request.data,
+    catalogs: { "fr.json": { before: {}, source: { huge: "x".repeat(60_001) } } } } };
+  expect(() => catalogBatches(oversized)).toThrow("too large");
+});
+
+test("batches isolate paths and preserve special keys and conflicting metadata", () => {
+  const source = JSON.parse(`{"__proto__":{"message":"Hello {name}"},"blocked":{"message":"Hi"},"a":"${"a".repeat(35_000)}","z":"${"z".repeat(35_000)}"}`);
+  const before = JSON.parse('{"__proto__":{},"blocked":"keep"}');
+  const request: Request = { ...baseRequest, task: "i18n-missing",
+    data: { catalog_batched: true, catalogs: { "fr.json": { before, source } } } };
+  const batches = catalogBatches(request);
+  expect(batches.length).toBe(2);
+  expect(JSON.stringify(batches)).not.toContain('"blocked"');
+  const results = batches.map((batch) => {
+    const partial = batch.data.catalogs!["fr.json"]!.source;
+    return { body: "Translated", catalogs: { "fr.json": partial } };
+  });
+  const plan = validate(request, { catalog_batches: results });
+  expect(plan.kind).toBe("patch");
+  if (plan.kind !== "patch") throw new Error("Expected a patch");
+  const updated = loadJson(plan.changes["fr.json"]!) as Record<string, unknown>;
+  expect(updated["__proto__"]).toEqual({ message: "Hello {name}" });
+  expect(updated.blocked).toBe("keep");
+  expect(Object.hasOwn(updated, "__proto__")).toBe(true);
+  const first = batches[0]!.data.catalogs!["fr.json"]!.source;
+  expect(() => validate(request, { catalog_batches: [
+    { body: "Out of scope", catalogs: { "fr.json": { ...(first as object), z: source.z } } }, results[1],
+  ] })).toThrow("source key");
 });
 
 test("path rules protect workflows and instructions", () => {
