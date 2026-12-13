@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { visit } from "jsonc-parser";
 import type { z } from "zod";
@@ -70,6 +70,10 @@ export function readRequest() {
 
 export function saveState(name: string, value: unknown): void {
   writeFileSync(workPath(name), JSON.stringify(value), { mode: 0o600 });
+}
+
+export function clearState(name: string): void {
+  rmSync(workPath(name), { force: true });
 }
 
 export function output(key: string, value: string): void {

@@ -114,7 +114,7 @@ jobs:
     if: needs.prepare.outputs.ready == 'true' && inputs.task != 'evidence'
     needs: prepare
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
+    timeout-minutes: ${{ (inputs.task == 'i18n-missing' || inputs.task == 'i18n-quality') && 120 || (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
     environment: ${{ inputs.environment }}
     permissions:
       contents: read

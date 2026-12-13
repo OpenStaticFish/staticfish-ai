@@ -2,9 +2,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { answerSchemas, contextLimit, modelId, textLimit } from "./contracts";
 import type { Request } from "./contracts";
+import { catalogBatches } from "./catalog-batches";
 import { reviewBatches, reviewInBatches } from "./review-batches";
 import type { ReviewPass } from "./review-batches";
-import { byteCount, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
+import { byteCount, clearState, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
 import { validate } from "./validate";
 
 export const openCodeVersion = "2.3.0";
@@ -56,6 +57,7 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
 }
 
 export function infer(): void {
+  clearState("result.json");
   const request = readRequest();
   const task = request.task;
   const { provider, model, effort, body } = request.profile === "custom"
@@ -109,7 +111,7 @@ export function infer(): void {
     }
     function runJson(input: Request, pass?: ReviewPass): unknown {
       const prompt = promptFor(input, pass);
-      if (pass) require(byteCount(prompt) <= contextLimit, "Review pass exceeds the model request budget");
+      if (pass || input.data.catalog_batched) require(byteCount(prompt) <= contextLimit, "Model request exceeds the context budget");
       const result = jsonAnswer(prompt);
       if (task !== "review" && task !== "shadow") return result;
       const review = parse(answerSchemas.review, result, "Invalid review verdict");
@@ -139,6 +141,14 @@ export function infer(): void {
       require(budget > 0, "PR metadata leaves no room for the diff in a model request");
       const batches = reviewBatches(request.data.diff, budget);
       value = batches.length > 1 ? reviewInBatches(request, batches, budget, runJson) : runJson(request);
+    } else if ((task === "i18n-missing" || task === "i18n-quality") && request.data.catalog_batched) {
+      const batches = catalogBatches(request);
+      value = { catalog_batches: batches.map((batch) => {
+        const result = runJson(batch);
+        // Reject any invalid batch before sending the next one or saving an artifact.
+        validate({ ...batch, data: { ...batch.data, catalog_batched: false } }, result);
+        return result;
+      }) };
     } else {
       value = runJson(request);
     }

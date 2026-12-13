@@ -39,7 +39,7 @@ To keep credentials in a caller environment, pass `environment` and protect that
 
 ## Repository policy
 
-All fields below are optional. Split large catalog sets into separate configs if they exceed the bounded context.
+All fields below are optional.
 
 ```json
 {
@@ -78,7 +78,7 @@ All fields below are optional. Split large catalog sets into separate configs if
 - Triage searches the caller repository for open and closed issues and PRs (including merged PRs), using keywords from the issue title or, if needed, the body. The default prompt links relevant matches in the triage comment.
 - Slash commands accept `/staticfish`, `/oc`, or `/opencode` followed by a request. For edits use `/staticfish edit path/to/file request`. `slash_edit_paths` is empty by default. Hidden files and agent configuration are protected. The target must already exist; on a PR conversation the target must be unchanged on that PR.
 - `audit_paths` rotate weekly. An optional caller dispatch input named `audit_path` can select one of those paths. Create `audit_label` in advance if configured.
-- `catalogs` maps target JSON files to their source-of-truth JSON files. The validator checks supplied key paths, compatible string placeholders, and mode-specific key changes. The model may not complete every translation in one run.
+- `catalogs` maps target JSON files to their source-of-truth JSON files. The pinned files are split into deterministic key-path batches for inference, then every batch is validated and merged against the originals before publication. Each file is limited to 6 MB, the combined catalog artifact to 20 MB, and each individual key/value must fit a 60 KB batch. A failed batch prevents publication. The validator checks supplied key paths, compatible string placeholders, and mode-specific key changes; the model may not complete every translation in one run.
 - `prompts` appends repository-specific Markdown to the default task prompt; use it for project priorities, e.g. renderer lifecycle, coordinate math, or module-specific focus.
 - `prompt_overrides` replaces the default task Markdown by task name. Files must be tracked on the trusted default-branch revision, nonempty, and at most 16 KB per override. If both settings target a task, the override replaces the default and `prompts` is appended after it. The shared response contract and tool/publishing limits always apply; use `body` for any custom headings or tables. Neither setting changes `smoke` or `evidence`.
 - The [default prompts](../prompts) cover review, audit, triage, and the other supported tasks. The test-writer and visual Markdown are opt-in reference templates for future workflow integrations; they are not callable tasks today.
