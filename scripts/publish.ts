@@ -65,6 +65,19 @@ export function publicationPlan(): void {
   output("statuses", kind === "review" && plan.gate ? "write" : "");
 }
 
+export function pendingReview(): void {
+  const request = readRequest();
+  require(request.task === "review" && request.config.review_gate != null && request.head,
+    "Missing configured review gate");
+  const api = new GitHub(env("GITHUB_REPOSITORY"));
+  const plan: Plan = { kind: "review", body: "", gate: true, passes: false };
+  for (const context of ["ai-review", "ai-merge-gate"]) {
+    checkCurrent(api, request, plan);
+    api.write(`/statuses/${request.head}`, { context, state: "pending",
+      target_url: `https://github.com/${api.repo}/actions/runs/${request.run_id}` });
+  }
+}
+
 function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string,
   result?: unknown): void {
   const { number } = request;
@@ -160,7 +173,7 @@ export function publish(): void {
         checkCurrent(api, request, plan);
         const statuses = `/statuses/${request.head}`;
         const target_url = `https://github.com/${api.repo}/actions/runs/${request.run_id}`;
-        api.write(statuses, { context: "ai-review", state: "success", target_url });
+        api.write(statuses, { context: "ai-review", state: plan.incomplete ? "failure" : "success", target_url });
         api.write(statuses, { context: "ai-merge-gate", state: plan.passes ? "success" : "failure", target_url });
         require(plan.passes, "Published: this revision did not pass the configured AI merge gate");
       }

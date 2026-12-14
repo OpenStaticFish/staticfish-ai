@@ -32,6 +32,9 @@ export const policy = z.object({
   review_verdict_json: z.boolean().optional(),
   review_authors: paths.optional(),
   review_required_workflows: paths.optional(),
+  review_max_batches: z.number().int().min(1).max(20).optional(),
+  review_max_calls: z.number().int().min(1).max(40).optional(),
+  review_max_input_bytes: z.number().int().min(1000).max(4000000).optional(),
   safe_markdown: z.boolean().optional(),
   triage_min_days: z.number().int().min(0).max(3650).optional(),
   triage_label_catalog: z.string().optional(),
@@ -66,6 +69,12 @@ export const requestSchema = z.object({
   head: sha.optional(),
   base: sha.optional(),
   base_ref: z.string().min(1).optional(),
+  full_review: z.boolean().optional(),
+  incremental_prior: z.object({
+    body: z.string(), reviewed_sha: sha,
+    recommendation: z.enum(["MERGE", "MERGE WITH FIXES", "DO NOT MERGE"]),
+    confidence: percentage, critical: percentage, high: percentage, medium: percentage,
+  }).optional(),
   actor: z.string().optional(),
   comment_id: id.optional(),
   comment_digest: z.string().optional(),
@@ -122,7 +131,7 @@ export const answerSchemas = {
 
 export type Plan =
   | { kind: "skip" }
-  | { kind: "review"; body: string; gate: boolean; passes: boolean }
+  | { kind: "review"; body: string; gate: boolean; passes: boolean; incomplete?: boolean }
   | { kind: "comment"; body: string }
   | { kind: "triage"; body: string; labels: string[] }
   | { kind: "audit"; title: string; body: string; key: string }

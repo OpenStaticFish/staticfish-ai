@@ -28,6 +28,10 @@ on:
         description: Allow review and evidence for same-repository PRs targeting any branch
         type: boolean
         default: false
+      full-review:
+        description: Explicitly request a bounded full review on workflow_dispatch
+        type: boolean
+        default: false
       publish:
         type: boolean
         default: false
@@ -77,6 +81,7 @@ jobs:
       pull-requests: read
     outputs:
       ready: ${{ steps.prepare.outputs.ready }}
+      gate: ${{ steps.prepare.outputs.gate }}
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -99,6 +104,7 @@ jobs:
           PR_NUMBER: ${{ inputs.pr-number }}
           HEAD_SHA: ${{ inputs.head-sha }}
           REVIEW_ALL_BASE_BRANCHES: ${{ inputs.review-all-base-branches }}
+          FULL_REVIEW: ${{ inputs.full-review }}
           SHARED_SHA: ${{ job.workflow_sha }}
           SHARED_REPOSITORY: ${{ job.workflow_repository }}
         run: bun --no-env-file scripts/staticfish.ts prepare
@@ -138,6 +144,20 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: ${{ runner.temp }}/staticfish
+      - if: inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'
+        id: pending-app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
+          private-key: ${{ inputs.environment == '' && secrets.APP_PRIVATE_KEY || secrets.STATICFISH_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: read
+          permission-statuses: write
+      - if: inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'
+        env:
+          GH_TOKEN: ${{ steps.pending-app.outputs.token }}
+        run: bun --no-env-file scripts/staticfish.ts pending
       - id: reuse
         if: inputs.task == 'review' && inputs.publish
         env:
