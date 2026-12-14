@@ -18,10 +18,6 @@ on:
         description: Post the review using the StaticFish AI App
         type: boolean
         default: false
-      full_review:
-        description: Explicitly request a bounded full review
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -39,7 +35,6 @@ jobs:
       task: ${{ inputs.task }}
       pr-number: ${{ fromJSON(format('{0}', inputs.pr_number || 0)) }}
       head-sha: ${{ inputs.head_sha }}
-      full-review: ${{ inputs.full_review }}
       publish: ${{ inputs.task == 'review' && format('{0}', inputs.publish) == 'true' }}
       tailscale: true
     secrets:
