@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       full-review:
-        description: Bypass reuse for a new review session on workflow_dispatch
+        description: Deprecated; every review starts a new session
         type: boolean
         default: false
       publish:
@@ -104,7 +104,6 @@ jobs:
           PR_NUMBER: ${{ inputs.pr-number }}
           HEAD_SHA: ${{ inputs.head-sha }}
           REVIEW_ALL_BASE_BRANCHES: ${{ inputs.review-all-base-branches }}
-          FULL_REVIEW: ${{ inputs.full-review }}
           SHARED_SHA: ${{ job.workflow_sha }}
           SHARED_REPOSITORY: ${{ job.workflow_repository }}
         run: bun --no-env-file scripts/staticfish.ts prepare
@@ -158,24 +157,17 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.pending-app.outputs.token }}
         run: bun --no-env-file scripts/staticfish.ts pending
-      - id: reuse
-        if: inputs.task == 'review' && inputs.publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APP_ID: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
-        run: bun --no-env-file scripts/staticfish.ts reuse
-      - if: (inputs.task == 'review' || inputs.task == 'shadow') && steps.reuse.outputs.reused != 'true'
+      - if: (inputs.task == 'review' || inputs.task == 'shadow')
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun --no-env-file scripts/staticfish.ts snapshot
-      - if: steps.reuse.outputs.reused != 'true'
-        run: bun install --global --trust @opencode/cli@2.3.0
-      - if: inputs.tailscale && steps.reuse.outputs.reused != 'true'
+      - run: bun install --global --trust @opencode/cli@2.3.0
+      - if: inputs.tailscale
         name: Validate enrollment tag
         env:
           TAILSCALE_TAG: ${{ inputs.tailscale-tag }}
         run: '[[ "$TAILSCALE_TAG" =~ ^tag:[a-zA-Z][a-zA-Z0-9-]*$ ]]'
-      - if: inputs.tailscale && steps.reuse.outputs.reused != 'true'
+      - if: inputs.tailscale
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
@@ -187,8 +179,7 @@ jobs:
           args: --shields-up
           use-cache: 'false'
           log-mode: quiet
-      - if: steps.reuse.outputs.reused != 'true'
-        env:
+      - env:
           PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL }}
           PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
         run: bun --no-env-file scripts/staticfish.ts infer

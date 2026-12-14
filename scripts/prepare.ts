@@ -3,8 +3,7 @@ import { contextLimit, labelCatalog, modelId, policy, profiles, requestSchema, s
 import type { Request, Task } from "./contracts";
 import { GitHub, issueText, writePermissions } from "./github";
 import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
-import { pinnedDiff, filterDiff, privateKey, sensitivePath } from "./review-diff";
-import { reviewHistory } from "./review-reuse";
+import { privateKey, sensitivePath } from "./review-diff";
 import { byteCount, checkedPath, digest, env, InputError, loadJson, output, parse, require, saveState,
   summary, within } from "./runtime";
 
@@ -158,7 +157,6 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
     if (request.task === "evidence") return data;
   }
 
-  const filtered = filterDiff(pinnedDiff(api.repo, base, head, pr));
   const authors = new Set(request.config.review_authors ?? ["staticfish-ai[bot]"]);
   let comments: Comment[];
   try {
@@ -172,10 +170,8 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
     .filter((comment) => authors.has(comment.user.login) && !privateKey.test(comment.body)
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
-    .map((comment) => reviewHistory(comment.body).slice(0, 8000));
-  const paths = request.config.context_paths ?? [];
-  return { ...data, ...filtered, previous_reviews: previousReviews,
-    files: paths.length ? sourceExcerpt(api, api.files(base), paths) : {},
+    .map((comment) => comment.body.replace(/<!-- staticfish:review-[^\n]* -->/g, "").slice(0, 8000));
+  return { ...data, previous_reviews: previousReviews,
     labels: pr.labels?.map((label) => label.name),
     related_items: relatedIssues(api, pr.body ?? "") };
 }
@@ -348,8 +344,6 @@ export function prepare(): void {
   const request: Request = {
     task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
     shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},
-    full_review: task === "review" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch"
-      && process.env.FULL_REVIEW === "true",
   };
   if (tree && task !== "smoke") {
     const data = collect(api, event, request, tree);
@@ -378,8 +372,8 @@ export function prepare(): void {
       request.prompt_override_blob = entry.sha;
     }
   }
-  const { diff: _diff, catalogs: _catalogs, ...metadata } = request.data;
-  require(byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
+  const { catalogs: _catalogs, ...metadata } = request.data;
+  require(task === "review" || task === "shadow" || byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
     "Request metadata exceeds the context budget");
   saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));
   if (task === "review" && config.review_gate != null) output("gate", "true");

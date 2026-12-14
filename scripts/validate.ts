@@ -68,36 +68,20 @@ export function changedCatalog(before: unknown, source: unknown, after: unknown,
 
 function validateReview(request: Request, result: unknown): Plan {
   if (result !== null && typeof result === "object" && !Array.isArray(result)
-    && Object.keys(result).every((key) => ["incomplete", "reason", "prior_review", "incremental_review"].includes(key))
+    && Object.keys(result).every((key) => ["incomplete", "reason"].includes(key))
     && (result as { incomplete?: unknown }).incomplete === true
     && typeof (result as { reason?: unknown }).reason === "string") {
-    const item = result as { reason: string; prior_review?: unknown; incremental_review?: unknown };
+    const item = result as { reason: string };
     const reason = display(item.reason, 1000);
     let body = `## Incomplete review\n\n${reason}\n\nNo approval was produced. Do not merge based on this review.`;
-    const reports: ReturnType<typeof answerSchemas.review.parse>[] = [];
-    if (item.prior_review) {
-      const prior = parse(answerSchemas.review, item.prior_review, "Invalid previous review");
-      reports.push(prior);
-      body += `\n\n## Preserved previous review\n\n${display(prior.body, textLimit, request.config.safe_markdown)}`;
-    }
-    if (item.incremental_review) {
-      const next = parse(answerSchemas.review, item.incremental_review, "Invalid incremental review");
-      require(next.reviewed_sha === request.head, "Review response does not match the pinned head");
-      reports.push(next);
-      body += `\n\n## Review of changed patch sections\n\n${display(next.body, textLimit, request.config.safe_markdown)}`;
-    }
     if (request.config.review_verdict_json) body += `\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify({
       reviewed_sha: request.head,
-      critical_issues: reports.length ? reports.reduce((n, report) => n + report.critical, 0) : null,
-      high_priority_issues: reports.length ? reports.reduce((n, report) => n + report.high, 0) : null,
-      medium_priority_issues: reports.length ? reports.reduce((n, report) => n + report.medium, 0) : null,
+      critical_issues: null,
+      high_priority_issues: null,
+      medium_priority_issues: null,
       overall_confidence_score: 0, recommendation: "DO NOT MERGE", incomplete: true,
     }, null, 2)}\n\`\`\``;
     return { kind: "review", body, gate: request.config.review_gate != null, passes: false, incomplete: true };
-  }
-  if ((request.data.omitted_files ?? 0) > 0) {
-    return validateReview(request, { incomplete: true,
-      reason: "One or more changed files were omitted from the review input.", incremental_review: result });
   }
   const { body, reviewed_sha, recommendation, confidence, critical, high, medium } =
     parse(answerSchemas.review, result, "Invalid review verdict");
@@ -109,12 +93,6 @@ function validateReview(request: Request, result: unknown): Plan {
       && (gate.block_at !== "medium" || medium === 0)
     : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
   let markdown = display(body, textLimit, request.config.safe_markdown);
-  if (/^Binary files .* differ$/m.test(request.data.diff ?? "")) {
-    markdown += "\n\nImage changes: metadata only; visual contents were not inspected.";
-  }
-  if (/^diff --git .* b\/apps\/docs\/i18n\/[^/]+\/code\.json$/m.test(request.data.diff ?? "")) {
-    markdown += "\n\nDocumentation catalogues: structural checks and samples, not exhaustive translation or ICU validation.";
-  }
   const required = request.config.review_required_workflows ?? [];
   const ciPasses = required.every((path) => request.review_ci?.[path] === "success");
   if (required.length) {

@@ -2,7 +2,6 @@ import type { Plan, Request } from "./contracts";
 import { GitHub, gh, issueText, writePermissions } from "./github";
 import type { Comment, Issue, PullRequest } from "./github";
 import { reviewCi } from "./review-ci";
-import { reviewCacheLine } from "./review-reuse";
 import { digest, env, loadJson, output, readRequest, readState, require, saveState } from "./runtime";
 import { triageLabels, validate } from "./validate";
 
@@ -78,8 +77,7 @@ export function pendingReview(): void {
   }
 }
 
-function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string,
-  result?: unknown): void {
+function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string): void {
   const { number } = request;
   require(number, "Missing comment target");
   const key = plan.kind === "review" ? `review:${request.base}:${request.head}`
@@ -89,8 +87,7 @@ function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kin
   const comments = api.list<Comment>(`${path}?per_page=100`);
   const report = plan.kind === "review"
     ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body;
-  const cache = plan.kind === "review" ? reviewCacheLine(request, result, marker + report) : "";
-  const body = marker + cache + report;
+  const body = marker + report;
   // An incomplete attempt must never overwrite a previously published report:
   // its unresolved findings may be the only surviving copy.
   const existing = plan.kind === "review" && plan.incomplete
@@ -173,7 +170,7 @@ export function publish(): void {
   switch (plan.kind) {
     case "review":
     case "comment":
-      publishComment(api, request, plan, bot, result);
+      publishComment(api, request, plan, bot);
       if (plan.kind === "review" && plan.gate) {
         checkCurrent(api, request, plan);
         const statuses = `/statuses/${request.head}`;
