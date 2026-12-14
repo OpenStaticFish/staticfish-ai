@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { requestSchema } from "../scripts/contracts";
+import { modelId, requestSchema } from "../scripts/contracts";
 import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
@@ -19,6 +19,14 @@ const baseRequest: Request = {
   revision: head, shared_sha: head, run_id: "1", config: {}, config_blob: null, data: {},
 };
 const cli = join(import.meta.dir, "../scripts/staticfish.ts");
+
+test("pilot selects its model from repository configuration", () => {
+  const root = join(import.meta.dir, "..");
+  const config = JSON.parse(readFileSync(join(root, ".github/staticfish-ai.json"), "utf8"));
+  const workflow = readFileSync(join(root, ".github/workflows/pilot.yml"), "utf8");
+  expect(modelId.safeParse(config.model).success).toBe(true);
+  expect(workflow).not.toMatch(/^\s+(profile|model):/m);
+});
 
 test("prompt override replaces the task template but preserves the response contract and overlay", () => {
   const review: Request = { ...baseRequest, task: "review", number: 1004, head };

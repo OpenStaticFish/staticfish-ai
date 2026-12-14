@@ -33,7 +33,6 @@ jobs:
     uses: ./.github/workflows/run.yml
     with:
       task: ${{ inputs.task }}
-      profile: zigcraft
       pr-number: ${{ fromJSON(format('{0}', inputs.pr_number || 0)) }}
       head-sha: ${{ inputs.head_sha }}
       publish: ${{ inputs.task == 'review' && format('{0}', inputs.publish) == 'true' }}
