@@ -6,7 +6,7 @@ Start in a test repository. You can exercise inference before installing a GitHu
 
 The **StaticFish AI pilot** workflow is manual and runs from `main`. `evidence` verifies GitHub context collection and the reusable workflow without proxy credentials. Supply a same-repository PR number and its exact head SHA. The `smoke` and `review` tasks join the private tailnet; configure `STATICFISH_PROXY_URL`, `STATICFISH_PROXY_KEY`, `STATICFISH_TS_CLIENT_ID`, and `STATICFISH_TS_AUDIENCE` in this repository first. Review is a dry run unless you explicitly select `publish` and configure the [GitHub App](github-app.md).
 
-Model-backed pilot tasks use the model set in this repository's `.github/staticfish-ai.json` on the default branch. Change its `model` value to select another model exposed by the proxy. The pilot uses the proxy's default request settings. Callers of the reusable workflow can set their own model or select a built-in profile.
+Model-backed tasks use the model set in this repository's `.github/staticfish-ai.json` on the default branch. Change its `model` value to update the default for the pilot and all callers using a revision that supports the shared default. Callers can optionally override it or select a built-in profile. The default uses the proxy's request settings.
 
 Authorize this caller separately in Tailscale. Its trusted caller is `OpenStaticFish/staticfish-ai` on `refs/heads/main`; its reusable workflow is `.github/workflows/run.yml`. Reuse neither another repository's publishing token nor its repo-bound Tailscale identity.
 
@@ -14,7 +14,7 @@ Find the exact head SHA for the preview with `gh pr view PR_NUMBER --json headRe
 
 ## 1. Run proxy smoke
 
-Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. On the default branch, set your proxy's model ID in `.github/staticfish-ai.json`:
+Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Responses proxy base URL ending in `/v1`, and `STATICFISH_PROXY_KEY` containing its API key. The shared default model must be available on your proxy. Optionally, override it on your default branch in `.github/staticfish-ai.json`:
 
 ```json
 {

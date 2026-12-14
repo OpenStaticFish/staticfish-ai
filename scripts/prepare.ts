@@ -335,9 +335,16 @@ export function prepare(): void {
   const config = configEntry
     ? parse(policy, loadJson(api.text(configEntry)), "Invalid repository config")
     : {};
-  const customModel = workflowModel || (needsRepositoryModel ? config.model ?? "" : "");
+  let sharedModel = "";
+  if (needsRepositoryModel && !config.model) {
+    const shared = new GitHub(env("SHARED_REPOSITORY"));
+    const entry = shared.get<BlobEntry>("/contents/.github/staticfish-ai.json");
+    const sharedConfig = parse(policy, loadJson(shared.text(entry)), "Invalid shared repository config");
+    sharedModel = sharedConfig.model ?? "";
+  }
+  const customModel = workflowModel || (needsRepositoryModel ? config.model ?? sharedModel : "");
   require(profile !== "custom" || customModel,
-    "Set model in the repository config or workflow inputs, or select a built-in profile");
+    "Set model in the shared repository config, caller config, or workflow inputs, or select a built-in profile");
   const request: Request = {
     task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
     shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},

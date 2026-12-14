@@ -23,9 +23,11 @@ Pass `task` on each call. `publish` defaults to `false`. `runner` defaults to `u
 | `chattybox-review` | `cliproxyapi/gpt-6.1-sol` | Medium reasoning, priority service tier |
 | `chattybox-default` | `cliproxyapi/gpt-6.1-terra` | Proxy defaults |
 | `zigcraft` | `zigcraft/gpt-6.2-sol` | Medium reasoning, `store: false` |
-| `custom` (default) | `proxy/<model>` | Proxy defaults; use the workflow `model` input or the repository's `model` setting |
+| `custom` (default) | `proxy/<model>` | Proxy defaults; uses the shared repository's model unless overridden |
 
-To set a default for all jobs in a caller repository, add `"model": "YOUR_RESPONSES_MODEL"` to `.github/staticfish-ai.json` on its default branch and omit `profile` and `model` from the caller workflow. A workflow `model` overrides the repository default. An explicit built-in `profile` uses its own model and cannot be combined with a workflow `model` input. Your proxy must expose the selected model. `smoke` supports the same selection, while `evidence` validates the selection without using it.
+By default, all callers use the `model` in the shared StaticFish AI repository's `.github/staticfish-ai.json` on its default branch. It is read at run time, even when the reusable workflow is pinned to a commit, so changing it centrally affects subsequent runs. Callers must first update their workflow pin to a revision that supports this behavior.
+
+To override the shared default, set `model` in the caller repository's `.github/staticfish-ai.json` on its default branch, or pass the workflow `model` input. Precedence is workflow input, caller config, then shared config. An explicit built-in `profile` uses its own model and cannot be combined with a workflow `model` input. Your proxy must expose the selected model. `smoke` supports the same selection, while `evidence` validates the selection without using it. Each run records the selected model in its prepared request.
 
 ### Network access
 
