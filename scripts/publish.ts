@@ -91,7 +91,12 @@ function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kin
     ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body;
   const cache = plan.kind === "review" ? reviewCacheLine(request, result, marker + report) : "";
   const body = marker + cache + report;
-  const existing = comments.find((item) => item.user.login === bot && item.body.startsWith(marker));
+  // An incomplete attempt must never overwrite a previously published report:
+  // its unresolved findings may be the only surviving copy.
+  const existing = plan.kind === "review" && plan.incomplete
+    ? comments.find((item) => item.user.login === bot && item.body === body)
+    : comments.toReversed().find((item) => item.user.login === bot && item.body.startsWith(marker));
+  if (existing && existing.body === body) return;
   if (existing) api.write(`/issues/comments/${existing.id}`, { body }, "PATCH");
   else api.write(path, { body });
 }

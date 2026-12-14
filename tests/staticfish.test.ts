@@ -423,10 +423,18 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
     expect(incrementalWrites.at(-3).body).toContain("Preserved previous review");
     expect(incrementalWrites.at(-3).body).toContain("staticfish:review-incremental:v1:");
     expect(incrementalWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
+    const beforeIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
+    writeFileSync(result, JSON.stringify({ incomplete: true, reason: "Usage limit reached." }));
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").status).toBe(1);
+    const afterIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
+    expect(afterIncomplete).toHaveLength(beforeIncomplete.length + 1);
+    expect(afterIncomplete.some(({ body }) => body === beforeIncomplete.at(-1)!.body)).toBe(true);
+    expect(step("reuse").log).toContain("no verified matching review");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
+}, 15_000);
 
 test("incomplete reviews cannot pass any gate or emit an approving verdict", () => {
   const request: Request = { ...baseRequest, task: "review", head,
@@ -437,6 +445,11 @@ test("incomplete reviews cannot pass any gate or emit an approving verdict", () 
   expect(plan.body).toContain('"recommendation": "DO NOT MERGE"');
   expect(plan.body).toContain('"incomplete": true');
   expect(reviewCacheLine(request, { incomplete: true, reason: "Usage limit reached." }, "")).toBe("");
+  const omitted = { ...request, data: { ...request.data, omitted_files: 1 } };
+  const modelAnswer = { body: "Ready.", reviewed_sha: head, recommendation: "MERGE", confidence: 100,
+    critical: 0, high: 0, medium: 0 };
+  expect(validate(omitted, modelAnswer)).toMatchObject({ kind: "review", passes: false, incomplete: true });
+  expect(reviewCacheLine(omitted, modelAnswer, "")).toBe("");
 });
 
 test("reusable review is bound to the target and all code review inputs", () => {
@@ -507,6 +520,16 @@ test("incremental reuse requires a verified compatible baseline and retains only
   const next: Request = { ...current, head: "d".repeat(40),
     data: { ...current.data, diff: patch("one", "updated") + patch("two", "newer") } };
   expect(findIncrementalReview(next, [newComment], 123)).toEqual({ prior: combined, diff: patch("two", "newer") });
+  const incomplete = { ...comment, id: 2, body: newPrefix + "Incomplete review." };
+  expect(findIncrementalReview(next, [comment, incomplete], 123)).toBeUndefined();
+  expect(findReusableReview(request, [comment, incomplete], 123)).toBeUndefined();
+  const oldUpdated = { ...comment, updated_at: "2026-12-14T00:00:02Z" };
+  const newerCreated = { ...incomplete, updated_at: "2026-12-14T00:00:01Z" };
+  expect(findIncrementalReview(current, [oldUpdated, newerCreated], 123)).toEqual({
+    prior, diff: patch("one", "updated"),
+  });
+  expect(findIncrementalReview(current, [oldUpdated, { ...newerCreated, updated_at: oldUpdated.updated_at }], 123))
+    .toBeUndefined();
 });
 
 test("truncated compare responses fall back to the full diff from the pinned merge base", () => {

@@ -10,6 +10,23 @@ const cacheLine = /^<!-- staticfish:review:([0-9a-f]{40}):([0-9a-f]{40}) -->\n<!
 const incrementalLine = /^<!-- staticfish:review-incremental:v1:([A-Za-z0-9+/]+={0,2}) -->\n/;
 type Review = ReturnType<typeof answerSchemas.review.parse>;
 
+function latestReview(comments: Comment[], appId: number): Comment | undefined {
+  const candidates = comments.filter((comment) => comment.user.type === "Bot"
+    && comment.performed_via_github_app?.id === appId
+    && /^<!-- staticfish:review:[0-9a-f]{40}:[0-9a-f]{40} -->\n/.test(comment.body));
+  candidates.sort((a, b) => {
+    const aTime = Date.parse(a.updated_at ?? "");
+    const bTime = Date.parse(b.updated_at ?? "");
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return bTime - aTime;
+    return b.id - a.id;
+  });
+  // GitHub timestamps have second precision. Do not choose between ambiguous
+  // simultaneous updates, which could discard findings from the newer report.
+  if (candidates.length > 1 && candidates[0]!.updated_at
+    && candidates[0]!.updated_at === candidates[1]!.updated_at) return;
+  return candidates[0];
+}
+
 function sections(diff: string): Map<string, string> | undefined {
   if (!diff.startsWith("diff --git ")) return;
   const result = new Map<string, string>();
@@ -51,6 +68,7 @@ export function reviewHistory(body: string): string {
 }
 
 export function reviewCacheLine(request: Request, result: unknown, visibleComment: string): string {
+  if ((request.data.omitted_files ?? 0) > 0) return "";
   const answer = answerSchemas.review.safeParse(result);
   if (!answer.success || privateKey.test(answer.data.body)) return "";
   const encoded = Buffer.from(JSON.stringify(answer.data)).toString("base64");
@@ -68,19 +86,19 @@ export function reviewCacheLine(request: Request, result: unknown, visibleCommen
 export function findIncrementalReview(request: Request, comments: Comment[], appId: number):
   { prior: Review; diff: string } | undefined {
   if (request.task !== "review" || !request.number || !request.base || !request.head
-    || !Number.isSafeInteger(appId) || appId <= 0) return;
+    || (request.data.omitted_files ?? 0) > 0 || !Number.isSafeInteger(appId) || appId <= 0) return;
   const current = sections(request.data.diff ?? "");
   if (!current) return;
-  for (const comment of comments.toReversed()) {
-    if (comment.user.type !== "Bot" || comment.performed_via_github_app?.id !== appId) continue;
+  const latest = latestReview(comments, appId);
+  for (const comment of latest ? [latest] : []) {
     const match = cacheLine.exec(comment.body);
-    if (!match) continue;
+    if (!match) return;
     const extra = incrementalLine.exec(comment.body.slice(match[0].length));
-    if (!extra) continue;
+    if (!extra) return;
     try {
       const cache = loadJson(Buffer.from(extra[1]!, "base64").toString("utf8")) as
         { fingerprint?: unknown; files?: unknown };
-      if (cache.fingerprint !== incrementalFingerprint(request) || !Array.isArray(cache.files)) continue;
+      if (cache.fingerprint !== incrementalFingerprint(request) || !Array.isArray(cache.files)) return;
       const old = new Map<string, string>();
       let invalid = false;
       for (const pair of cache.files) {
@@ -92,9 +110,9 @@ export function findIncrementalReview(request: Request, comments: Comment[], app
         old.set(pair[0], pair[1]);
       }
       // A removed patch may contain fixes or interactions absent from the current diff.
-      if (invalid || [...old.keys()].some((header) => !current.has(header))) continue;
+      if (invalid || [...old.keys()].some((header) => !current.has(header))) return;
       const prior = answerSchemas.review.safeParse(loadJson(Buffer.from(match[4]!, "base64").toString("utf8")));
-      if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) continue;
+      if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) return;
       validate({ ...request, head: prior.data.reviewed_sha }, prior.data);
       const changed = [...current].filter(([header, patch]) => old.get(header) !== digest(patch))
         .map(([, patch]) => patch).join("");
@@ -107,15 +125,15 @@ export function findIncrementalReview(request: Request, comments: Comment[], app
 
 export function findReusableReview(request: Request, comments: Comment[], appId: number): Review | undefined {
   if (request.task !== "review" || !request.number || !request.base || !request.head
-    || !Number.isSafeInteger(appId) || appId <= 0) return;
+    || (request.data.omitted_files ?? 0) > 0 || !Number.isSafeInteger(appId) || appId <= 0) return;
   const fingerprint = reviewFingerprint(request);
-  for (const comment of comments.toReversed()) {
-    if (comment.user.type !== "Bot" || comment.performed_via_github_app?.id !== appId) continue;
+  const latest = latestReview(comments, appId);
+  for (const comment of latest ? [latest] : []) {
     const match = cacheLine.exec(comment.body);
-    if (!match || match[3] !== fingerprint) continue;
+    if (!match || match[3] !== fingerprint) return;
     try {
       const prior = answerSchemas.review.safeParse(loadJson(Buffer.from(match[4]!, "base64").toString("utf8")));
-      if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) continue;
+      if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) return;
       const review = { ...prior.data, reviewed_sha: request.head };
       // Refresh the standard Markdown metadata line. Findings and citations are unchanged.
       review.body = review.body.replace(/^- \*\*Reviewed Commit SHA:\*\* `[0-9a-f]{40}`$/m,

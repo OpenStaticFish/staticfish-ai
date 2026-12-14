@@ -95,6 +95,10 @@ function validateReview(request: Request, result: unknown): Plan {
     }, null, 2)}\n\`\`\``;
     return { kind: "review", body, gate: request.config.review_gate != null, passes: false, incomplete: true };
   }
+  if ((request.data.omitted_files ?? 0) > 0) {
+    return validateReview(request, { incomplete: true,
+      reason: "One or more changed files were omitted from the review input.", incremental_review: result });
+  }
   const { body, reviewed_sha, recommendation, confidence, critical, high, medium } =
     parse(answerSchemas.review, result, "Invalid review verdict");
   require(reviewed_sha === request.head, "Review response does not match the pinned head");
