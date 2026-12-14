@@ -48,6 +48,7 @@ export interface Comment {
   id: number;
   user: Actor;
   body: string;
+  performed_via_github_app?: { id: number } | null;
 }
 
 export interface BlobEntry {

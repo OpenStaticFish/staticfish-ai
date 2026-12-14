@@ -71,12 +71,19 @@ function validateReview(request: Request, result: unknown): Plan {
     parse(answerSchemas.review, result, "Invalid review verdict");
   require(reviewed_sha === request.head, "Review response does not match the pinned head");
   const gate = request.config.review_gate;
-  const passes = gate != null && typeof gate === "object"
+  const findingsPass = gate != null && typeof gate === "object"
     ? confidence >= gate.min_confidence && critical === 0
       && (gate.block_at === "critical" || high === 0)
       && (gate.block_at !== "medium" || medium === 0)
     : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
   let markdown = display(body, textLimit, request.config.safe_markdown);
+  const required = request.config.review_required_workflows ?? [];
+  const ciPasses = required.every((path) => request.review_ci?.[path] === "success");
+  if (required.length) {
+    const checks = required.map((path) => `- \`${checkedPath(path)}\`: ${request.review_ci?.[path] ?? "unverified"}`);
+    markdown = `${markdown.trimEnd()}\n\n## Required CI for this head and base\n\n${checks.join("\n")}`
+      + (ciPasses ? "" : "\n\nRequired CI has not passed. Do not merge.");
+  }
   if (request.config.review_verdict_json) {
     require(!/```|~~~|reviewed_sha/i.test(body), "Put the verdict fields outside the Markdown body; use no fences");
     const verdict = {
@@ -85,11 +92,11 @@ function validateReview(request: Request, result: unknown): Plan {
       high_priority_issues: high,
       medium_priority_issues: medium,
       overall_confidence_score: confidence,
-      recommendation,
+      recommendation: ciPasses ? recommendation : "DO NOT MERGE",
     };
     markdown = `${markdown.trimEnd()}\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\``;
   }
-  return { kind: "review", body: markdown, gate: gate != null, passes };
+  return { kind: "review", body: markdown, gate: gate != null, passes: findingsPass && ciPasses };
 }
 
 export function triageLabels(catalog: Record<string, Record<string, string>>, proposed: string[], existing: string[]): string[] {

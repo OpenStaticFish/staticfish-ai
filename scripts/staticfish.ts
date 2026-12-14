@@ -1,16 +1,17 @@
 import { infer } from "./infer";
 import { prepare } from "./prepare";
 import { publicationPlan, publish } from "./publish";
+import { reuseReview } from "./review-reuse";
 import { InputError } from "./runtime";
 
 const commands = new Map<string, () => void>([
-  ["prepare", prepare], ["infer", infer], ["plan", publicationPlan], ["publish", publish],
+  ["prepare", prepare], ["reuse", reuseReview], ["infer", infer], ["plan", publicationPlan], ["publish", publish],
 ]);
 
 if (import.meta.main) {
   const command = commands.get(process.argv[2] ?? "");
   try {
-    if (!command) throw new InputError("Usage: bun scripts/staticfish.ts prepare|infer|plan|publish");
+    if (!command) throw new InputError("Usage: bun scripts/staticfish.ts prepare|reuse|infer|plan|publish");
     command();
   } catch (error) {
     // API output, proxy diagnostics, and model content can contain private data.

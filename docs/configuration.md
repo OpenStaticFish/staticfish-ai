@@ -47,6 +47,7 @@ All fields below are optional.
   "review_gate": null,
   "review_verdict_json": false,
   "review_authors": ["staticfish-ai[bot]", "github-actions[bot]"],
+  "review_required_workflows": [],
   "triage_min_days": 30,
   "triage_label_catalog": ".github/issue-labels.json",
   "context_paths": ["README.md", "src"],
@@ -72,6 +73,8 @@ All fields below are optional.
 - To gate directly on confidence and finding severity, set `"review_gate": { "min_confidence": 75, "block_at": "high" }`. This passes at 75% confidence or higher with zero critical or high findings. Medium and low findings remain visible in the review without blocking this gate. `block_at` accepts `medium`, `high`, or `critical` and includes all more severe findings. The written recommendation and its default 80% guideline are advisory for this policy. Use `publish: true` to post the status, and see the [gate limitations](architecture.md#current-limitations) before requiring `ai-merge-gate` in GitHub.
 - `review_verdict_json: true` appends a **Machine Readable Verdict** JSON block to the end of the review. It uses the validated `reviewed_sha`, issue counts (`critical_issues`, `high_priority_issues`, `medium_priority_issues`), `overall_confidence_score`, and `recommendation`. It defaults to `false` and works independently of `review_gate`. Custom gates should read the final block from a comment by the configured publishing App and verify the reviewed base and head match the current PR.
 - `review_authors` lists bots whose previous comments can be used for review history. Include the actual App bot login if it differs from `staticfish-ai[bot]`.
+- Published reviews can reuse findings from the configured publishing App on the same PR when the filtered diff, source context, prompts, configuration, model profile, and shared workflow revision match. Other history authors cannot supply reusable findings. Dry runs and shadow reviews always run inference.
+- `review_required_workflows` lists CI workflow paths such as `.github/workflows/ci.yml`. When publishing, every listed workflow must have a successful `pull_request` run verified by GitHub metadata for the current PR, head, and base. Pending, failed, missing, and unverified runs block a configured `review_gate` and produce `DO NOT MERGE` in the machine-readable verdict, when enabled. Workflows for which GitHub omits the PR/base association are unverified. The list is empty by default.
 - `safe_markdown: true` makes links, images, HTML and mentions inert in reviews, triage and read-only replies.
 - `context_paths` supplies bounded text excerpts for review, triage, and read-only slash commands. Review excerpts are pinned to the PR base.
 - `triage_label_catalog` reads a tracked JSON object mapping family names to label names and descriptions. With a catalog configured, triage may return `labels` and `body` (empty for labels only), or `skip`. Publication adds only existing catalog labels; the `topics` family stacks and every other family accepts one choice only when empty. Modified or closed issues do not receive stale decisions.

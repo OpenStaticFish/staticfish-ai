@@ -1,7 +1,9 @@
 import type { Plan, Request } from "./contracts";
 import { GitHub, gh, issueText, writePermissions } from "./github";
 import type { Comment, Issue, PullRequest } from "./github";
-import { digest, env, loadJson, output, readRequest, readState, require } from "./runtime";
+import { reviewCi } from "./review-ci";
+import { reviewCacheLine } from "./review-reuse";
+import { digest, env, loadJson, output, readRequest, readState, require, saveState } from "./runtime";
 import { triageLabels, validate } from "./validate";
 
 const commitMutation = `
@@ -43,9 +45,15 @@ function checkCurrent(api: GitHub, request: Request, plan: Plan): Issue | undefi
 
 export function publicationPlan(): void {
   const request = readRequest();
-  const plan = validate(request, readState("result.json"));
+  const result = readState("result.json");
+  const plan = validate(request, result);
   if (plan.kind === "skip") return;
-  checkCurrent(new GitHub(env("GITHUB_REPOSITORY")), request, plan);
+  const api = new GitHub(env("GITHUB_REPOSITORY"));
+  checkCurrent(api, request, plan);
+  if (plan.kind === "review") {
+    request.review_ci = reviewCi(api, request);
+    saveState("request.json", request);
+  }
   const { kind } = plan;
   output("write", "true");
   const commentsOnPr = Boolean(request.head) && (kind === "review" || kind === "comment");
@@ -57,7 +65,8 @@ export function publicationPlan(): void {
   output("statuses", kind === "review" && plan.gate ? "write" : "");
 }
 
-function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string): void {
+function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string,
+  result?: unknown): void {
   const { number } = request;
   require(number, "Missing comment target");
   const key = plan.kind === "review" ? `review:${request.base}:${request.head}`
@@ -65,8 +74,10 @@ function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kin
   const marker = `<!-- staticfish:${key} -->\n`;
   const path = `/issues/${number}/comments`;
   const comments = api.list<Comment>(`${path}?per_page=100`);
-  const body = marker + (plan.kind === "review"
-    ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body);
+  const report = plan.kind === "review"
+    ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body;
+  const cache = plan.kind === "review" ? reviewCacheLine(request, result, marker + report) : "";
+  const body = marker + cache + report;
   const existing = comments.find((item) => item.user.login === bot && item.body.startsWith(marker));
   if (existing) api.write(`/issues/comments/${existing.id}`, { body }, "PATCH");
   else api.write(path, { body });
@@ -135,7 +146,8 @@ function publishPatch(api: GitHub, request: Request, plan: Extract<Plan, { kind:
 
 export function publish(): void {
   const request = readRequest();
-  const plan = validate(request, readState("result.json"));
+  const result = readState("result.json");
+  const plan = validate(request, result);
   const api = new GitHub(env("GITHUB_REPOSITORY"));
   if (plan.kind === "skip") return;
   const issue = checkCurrent(api, request, plan);
@@ -143,7 +155,7 @@ export function publish(): void {
   switch (plan.kind) {
     case "review":
     case "comment":
-      publishComment(api, request, plan, bot);
+      publishComment(api, request, plan, bot, result);
       if (plan.kind === "review" && plan.gate) {
         checkCurrent(api, request, plan);
         const statuses = `/statuses/${request.head}`;
