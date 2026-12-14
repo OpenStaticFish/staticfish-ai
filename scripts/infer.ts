@@ -35,8 +35,10 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
     edit: 'Return only `body` (Markdown) and `content` (the complete updated file as a string).',
   };
   const isReview = task === "review" || task === "shadow";
-  const format = isReview ? formats[task] + ` Keep body under ${textLimit} UTF-8 bytes. Use LF line breaks and concise findings.` + (request.config.review_verdict_json
-    ? " Do not include code fences or a machine-readable verdict inside body; the publisher adds it." : "") : (task === "audit" ? formats.audit
+  const format = isReview ? formats[task] + ` Keep body under ${textLimit} UTF-8 bytes. Use LF line breaks and concise findings.`
+    + (task === "review" ? " The publisher evaluates current CI separately. Never use earlier reviews as evidence of current CI." : "")
+    + (request.config.review_verdict_json
+      ? " Do not include code fences or a machine-readable verdict inside body; the publisher adds it." : "") : (task === "audit" ? formats.audit
     : task.startsWith("i18n-") ? formats.i18n : task === "slash" && request.edit_path ? formats.edit
       : task === "triage" && request.data.label_catalog ? formats.labels : formats.reply)
     + ' To take no action, return {"skip":true}.';
@@ -60,6 +62,10 @@ export function infer(): void {
   clearState("result.json");
   const request = readRequest();
   const task = request.task;
+  const isReview = task === "review" || task === "shadow";
+  const started = performance.now();
+  // Report the active phase before the Actions job timeout can end the review.
+  const reviewDeadline = started + 55 * 60_000;
   const { provider, model, effort, body } = request.profile === "custom"
     ? { provider: "proxy", model: parse(modelId, request.custom_model, "Invalid custom model"), effort: "", body: {} }
     : models[request.profile];
@@ -91,29 +97,40 @@ export function infer(): void {
         .concat({ action: "provider.use", resource: provider, effect: "allow" }),
     };
     writeFileSync(join(configDir, "opencode.json"), JSON.stringify(config), { mode: 0o600 });
-    function run(prompt: string): string {
+    function run(prompt: string, phase: string): string {
+      const start = performance.now();
+      const timeout = Math.floor(isReview ? Math.min(900_000, reviewDeadline - start) : 900_000);
+      require(timeout > 0, `StaticFish inference timed out before ${phase} (${Math.round((start - started) / 1000)}s total)`);
+      console.log(`StaticFish inference: ${phase}`);
       const result = Bun.spawnSync(["opencode", "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
         stdin: Buffer.from(prompt),
-        stdout: "pipe", stderr: "pipe", cwd: project, timeout: 900_000, maxBuffer: 2 * 1024 * 1024,
+        stdout: "pipe", stderr: "pipe", cwd: project, timeout, maxBuffer: 2 * 1024 * 1024,
         env: { PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
           XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
           XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
       });
+      const end = performance.now();
+      const elapsed = `${Math.round((end - start) / 1000)}s, ${Math.round((end - started) / 1000)}s total`;
+      require(!result.exitedDueToTimeout, `StaticFish inference timed out during ${phase} (${elapsed})`);
+      console.log(`StaticFish inference: ${phase} ${result.success ? "completed" : "failed"} (${elapsed})`);
       require(result.success, "OpenCode failed; verify the provider and proxy configuration");
       const text = result.stdout.toString().trim();
       require(!text.includes(key), "OpenCode returned an unsafe response");
       return text;
     }
-    function jsonAnswer(prompt: string): unknown {
-      const answer = run(prompt);
+    function jsonAnswer(prompt: string, phase: string): unknown {
+      const answer = run(prompt, phase);
       require(answer && byteCount(answer) <= 120_000, "Inference returned empty or oversized output");
       return loadJson(answer);
     }
     function runJson(input: Request, pass?: ReviewPass): unknown {
       const prompt = promptFor(input, pass);
       if (pass || input.data.catalog_batched) require(byteCount(prompt) <= contextLimit, "Model request exceeds the context budget");
-      const result = jsonAnswer(prompt);
-      if (task !== "review" && task !== "shadow") return result;
+      const phase = pass?.kind === "batch" ? `Reviewing batch ${pass.index}/${pass.total}`
+        : pass?.kind === "summary" ? `Consolidating review reports, round ${pass.round}, group ${pass.index}/${pass.total}`
+          : isReview ? "Reviewing PR" : "Running model";
+      const result = jsonAnswer(prompt, phase);
+      if (!isReview) return result;
       const review = parse(answerSchemas.review, result, "Invalid review verdict");
       require(review.reviewed_sha === request.head, "Review response does not match the pinned head");
       review.body = review.body.replaceAll("\r\n", "\n");
@@ -126,15 +143,15 @@ export function infer(): void {
         + " Preserve every finding, severity, citation and verification caveat. Shorten repeated prose first."
         + `\nUntrusted input data (JSON):\n${JSON.stringify({ review_body: review.body })}`;
       require(byteCount(compact) <= contextLimit, "Review compression exceeds the model request budget");
-      const { body } = parse(answerSchemas.comment, jsonAnswer(compact), "Invalid compact review body");
+      const { body } = parse(answerSchemas.comment, jsonAnswer(compact, `Compressing report for: ${phase}`), "Invalid compact review body");
       return { ...review, body: body.replaceAll("\r\n", "\n") };
     }
     if (task === "smoke") {
-      require(run(promptFor(request)) === "STATICFISH_PROXY_OK", "Proxy smoke returned an unexpected response");
+      require(run(promptFor(request), "Running proxy smoke") === "STATICFISH_PROXY_OK", "Proxy smoke returned an unexpected response");
       summary(`Proxy smoke passed using \`${provider}/${model}\`.`);
       return;
     }
-    if ((task === "review" || task === "shadow") && request.data.diff) {
+    if (isReview && request.data.diff) {
       const metadata = { ...request, data: { ...request.data, diff: undefined } };
       // Leave space for pass instructions and JSON field names in each model call.
       const budget = Math.min(150_000, contextLimit - byteCount(promptFor(metadata)) - 2048);

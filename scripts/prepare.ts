@@ -4,6 +4,7 @@ import type { Request, Task } from "./contracts";
 import { GitHub, issueText, writePermissions } from "./github";
 import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
 import { pinnedDiff, filterDiff, privateKey, sensitivePath } from "./review-diff";
+import { reviewHistory } from "./review-reuse";
 import { byteCount, checkedPath, digest, env, InputError, loadJson, output, parse, require, saveState,
   summary, within } from "./runtime";
 
@@ -146,21 +147,32 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
   const base = parse(sha, pr.base.sha, "Invalid PR base SHA");
   const head = parse(sha, pr.head.sha, "Invalid PR head SHA");
   Object.assign(request, { number, base, head, base_ref: pr.base.ref });
-  const { workflow_runs } = api.get<{ workflow_runs: {
-    id: number; name: string; status: string; conclusion: string | null; head_sha: string;
-  }[] }>(`/actions/runs?event=pull_request&head_sha=${head}&per_page=30`);
-  const runs = workflow_runs.filter((run) => run.head_sha === head)
-    .map(({ id, name, status, conclusion }) => ({ run: id, name: name.slice(0, 160), status, conclusion, run_head: head }));
-  const data = { ...compact(pr), base, head, evidence: [...runs, ...evidenceReport(api, pr.body ?? "")] };
-  if (request.task === "evidence") return data;
+  const data = { ...compact(pr), base, head, evidence: evidenceReport(api, pr.body ?? "") };
+  if (request.task !== "review") {
+    const { workflow_runs } = api.get<{ workflow_runs: {
+      id: number; name: string; status: string; conclusion: string | null; head_sha: string;
+    }[] }>(`/actions/runs?event=pull_request&head_sha=${head}&per_page=30`);
+    const runs = workflow_runs.filter((run) => run.head_sha === head)
+      .map(({ id, name, status, conclusion }) => ({ run: id, name: name.slice(0, 160), status, conclusion, run_head: head }));
+    data.evidence = [...runs, ...data.evidence];
+    if (request.task === "evidence") return data;
+  }
 
   const filtered = filterDiff(pinnedDiff(api.repo, base, head, pr));
   const authors = new Set(request.config.review_authors ?? ["staticfish-ai[bot]"]);
-  const previousReviews = api.list<Comment>(`/issues/${number}/comments?per_page=100`)
+  let comments: Comment[];
+  try {
+    comments = api.list<Comment>(`/issues/${number}/comments?per_page=100`);
+  } catch (error) {
+    if (!(error instanceof InputError || error instanceof SyntaxError)) throw error;
+    console.log("StaticFish review history: previous comments unavailable");
+    comments = [];
+  }
+  const previousReviews = comments
     .filter((comment) => authors.has(comment.user.login) && !privateKey.test(comment.body)
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
-    .map((comment) => comment.body.slice(0, 8000));
+    .map((comment) => reviewHistory(comment.body).slice(0, 8000));
   const paths = request.config.context_paths ?? [];
   return { ...data, ...filtered, previous_reviews: previousReviews,
     files: paths.length ? sourceExcerpt(api, api.files(base), paths) : {},

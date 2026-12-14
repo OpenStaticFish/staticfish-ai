@@ -22,8 +22,8 @@ The workflow can publish as an organization-owned GitHub App installed on select
 Inference and publication run separately. Inference receives only the task context and model access it needs. The publisher validates the result and verifies the target revision before minting a short-lived installation token scoped to the repository and operation. Summary-only runs and proxy smoke do not need an App token.
 
 1. **Prepare:** Fetch tracked blobs or a pinned diff through the GitHub API. Choose the prompt and repository policy from the trusted default branch. Never check out PR code or run repository-provided scripts.
-2. **Infer:** Run OpenCode in an empty project with all tools denied and a minimal environment. Validate the structured response. GitHub Actions artifacts carry prepared context and, when publishing is enabled, the validated response between jobs. Artifacts expire after one day; people with repository Actions access can download them.
-3. **Publish:** Validate the result again, recheck repository state, and use a scoped GitHub App token. Proposals go to separate branches; a conditional GitHub commit prevents silently overwriting a concurrent push. Publication comments carry markers so retries can update a prior comment.
+2. **Infer:** For a publishing review, look for a matching result in a comment attributed to the publishing GitHub App. Otherwise run OpenCode in an empty project with all tools denied and a minimal environment. The Actions log shows batch and consolidation progress, elapsed time, and the phase of a model timeout. GitHub Actions artifacts carry prepared context and, when publishing is enabled, the validated response between jobs. Artifacts expire after one day; people with repository Actions access can download them.
+3. **Publish:** Validate the result again, recheck repository state, refresh CI evidence for reviews, and use a scoped GitHub App token. Proposals go to separate branches; a conditional GitHub commit prevents silently overwriting a concurrent push. Publication comments carry markers so retries can update a prior comment.
 
 ## Current limitations
 
@@ -41,5 +41,5 @@ Inference and publication run separately. Inference receives only the task conte
 
 1. Verify the reusable workflow and provider connection in a disposable test repository.
 2. Pilot proxy smoke and advisory review. Compare reviews on the same revisions without posting duplicate comments or changing required statuses.
-3. Migrate the remaining tasks individually. During an identity change, recognize both bot accounts when looking up review history and duplicate posts.
+3. Before updating a consuming workflow pin, exercise both an automatic `pull_request_target` review and a manual `workflow_dispatch` review. Publish a baseline, sync the PR with its base without changing its reviewable inputs, and verify reuse and a fresh verdict. Change the diff and confirm inference runs again. If the caller requires CI, confirm missing or failing evidence blocks the status.
 4. Migrate any required status only after confirming its name, expected source, exact-SHA behavior, and failure behavior. Roll back by restoring the previous workflow pin.

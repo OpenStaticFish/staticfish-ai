@@ -7,7 +7,7 @@ type Review = ReturnType<typeof answerSchemas.review.parse>;
 type Verdict = Omit<Review, "body" | "reviewed_sha">;
 export type ReviewPass =
   | { kind: "batch"; index: number; total: number }
-  | { kind: "summary"; reviews: Review[]; verdict: Verdict };
+  | { kind: "summary"; reviews: Review[]; verdict: Verdict; round: number; index: number; total: number };
 
 function jsonBytes(value: unknown): number {
   return byteCount(JSON.stringify(value));
@@ -117,13 +117,17 @@ export function reviewInBatches(request: Request, batches: string[], budget: num
   let reviews = batches.map((diff, index) =>
     review({ ...request, data: { ...request.data, diff } }, { kind: "batch", index: index + 1, total: batches.length }));
   const metadata = { ...request, data: { ...request.data, diff: undefined } };
+  let round = 0;
   while (reviews.length > 1) {
+    round++;
     const groups = pack(reviews, budget, (result) => jsonBytes(result) + 1);
     require(groups.length < reviews.length, "Review reports cannot be consolidated within a model request");
+    const total = groups.filter((group) => group.length > 1).length;
+    let index = 0;
     reviews = groups.map((group) => {
       if (group.length === 1) return group[0]!;
       const verdict = conservativeVerdict(group);
-      const result = review(metadata, { kind: "summary", reviews: group, verdict });
+      const result = review(metadata, { kind: "summary", reviews: group, verdict, round, index: ++index, total });
       require(rank[result.recommendation] >= rank[verdict.recommendation] && result.confidence <= verdict.confidence
         && result.critical >= verdict.critical && result.high >= verdict.high && result.medium >= verdict.medium,
       "Consolidated verdict is less conservative than its batch reviews");

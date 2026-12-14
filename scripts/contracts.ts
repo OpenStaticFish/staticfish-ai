@@ -31,6 +31,7 @@ export const policy = z.object({
   })]).nullish(),
   review_verdict_json: z.boolean().optional(),
   review_authors: paths.optional(),
+  review_required_workflows: paths.optional(),
   safe_markdown: z.boolean().optional(),
   triage_min_days: z.number().int().min(0).max(3650).optional(),
   triage_label_catalog: z.string().optional(),
@@ -70,6 +71,7 @@ export const requestSchema = z.object({
   comment_digest: z.string().optional(),
   issue_digest: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   edit_path: z.string().optional(),
+  review_ci: z.record(z.string(), z.enum(["success", "pending", "failed", "unverified"])).optional(),
   data: z.object({
     title: z.string().optional(),
     body: z.string().optional(),

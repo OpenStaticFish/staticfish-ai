@@ -9,6 +9,7 @@ import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
 import { reviewBatches } from "../scripts/review-batches";
 import { filterDiff } from "../scripts/review-diff";
+import { findReusableReview, reviewCacheLine } from "../scripts/review-reuse";
 import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, triageLabels, validate } from "../scripts/validate";
 
@@ -226,6 +227,12 @@ if (data.review_body) {
     const request = JSON.parse(readFileSync(join(work, "request.json"), "utf8"));
     expect(request.data.diff).toBe(diff);
     const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+    const progress = inferred.stdout.toString();
+    expect(progress).toContain("Reviewing batch 3/3");
+    expect(progress).toMatch(/Consolidating review reports, round 1, group 1\/1 completed \(\d+s, \d+s total\)/);
+    expect(progress).not.toContain("diff --git");
+    expect(progress).not.toContain("Needs a fix.");
+    expect(progress).not.toContain("fixture-proxy-key");
     if (weaker) {
       expect(inferred.exitCode).toBe(1);
       expect(inferred.stderr.toString()).toContain("less conservative");
@@ -238,6 +245,155 @@ if (data.review_body) {
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(["pull_request_target", "workflow_dispatch"])("publishing a review after a base sync (%s)", (eventName) => {
+  const directory = mkdtempSync(join(tmpdir(), "staticfish-review-reuse-"));
+  try {
+    const base = "b".repeat(40);
+    const nextBase = "c".repeat(40);
+    const nextHead = "d".repeat(40);
+    const configBlob = "e".repeat(40);
+    const configPath = ".github/staticfish-ai.json";
+    const workflow = ".github/workflows/ci.yml";
+    const config = JSON.stringify({ review_gate: 80, review_required_workflows: [workflow], review_verdict_json: true });
+    const event = join(directory, "event.json");
+    const fixture = join(directory, "fixture.json");
+    const comments = join(directory, "comments.json");
+    const output = join(directory, "outputs");
+    const writes = join(directory, "writes.jsonl");
+    const inference = join(directory, "inference");
+    const result = join(directory, "staticfish", "result.json");
+    const diff = "diff --git a/doc b/doc\n--- a/doc\n+++ b/doc\n@@ -1 +1 @@\n-old\n+new\n";
+    const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
+    const pr = { number: 2, title: "Doc change", body: "", state: "open", draft: false, user: { login: "maintainer", type: "User" },
+      changed_files: 1, additions: 1, deletions: 1, base: branch, head: { ...branch, ref: "feature", sha: head } };
+    const runFor = (id: number, target: typeof pr, conclusion: string) => ({
+      id, path: workflow, status: "completed", conclusion, head_sha: target.head.sha,
+      pull_requests: [{ number: target.number, head: { sha: target.head.sha }, base: { sha: target.base.sha } }],
+    });
+    writeFileSync(comments, "[]");
+    writeFileSync(join(directory, "gh"), `#!${process.execPath}
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const endpoint = process.argv[3].split("?")[0];
+const { pr, diff, runs } = JSON.parse(readFileSync(${JSON.stringify(fixture)}, "utf8"));
+const commentsPath = ${JSON.stringify(comments)};
+const comments = JSON.parse(readFileSync(commentsPath, "utf8"));
+if (process.argv.includes("--input")) {
+  const data = await Bun.stdin.json();
+  appendFileSync(${JSON.stringify(writes)}, JSON.stringify({ endpoint, ...data }) + "\\n");
+  if (data.body) {
+    const existing = comments.find((comment) => endpoint.endsWith("/comments/" + comment.id));
+    if (existing) existing.body = data.body;
+    else comments.push({ id: comments.length + 1, user: { login: "staticfish-ai[bot]", type: "Bot" },
+      performed_via_github_app: { id: 123 }, body: data.body });
+    writeFileSync(commentsPath, JSON.stringify(comments));
+  }
+} else if (endpoint.includes("/git/trees/")) {
+  console.log(JSON.stringify({ tree: [{ path: "${configPath}", sha: "${configBlob}", mode: "100644", size: ${config.length} }] }));
+} else if (endpoint.endsWith("/git/blobs/${configBlob}")) {
+  console.log(JSON.stringify({ content: "${Buffer.from(config).toString("base64")}" }));
+} else if (endpoint.endsWith("/pulls/2")) console.log(JSON.stringify(pr));
+else if (endpoint.includes("/compare/")) console.log(diff.trimEnd());
+else if (endpoint.endsWith("/actions/runs")) console.log(JSON.stringify({ workflow_runs: runs }));
+else if (endpoint.endsWith("/issues/2/comments")) comments.forEach((comment) => console.log(JSON.stringify(comment)));
+else process.exit(1);
+`, { mode: 0o700 });
+    writeFileSync(join(directory, "opencode"), `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+const prompt = await Bun.stdin.text();
+const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+appendFileSync(${JSON.stringify(inference)}, "one call\\n");
+console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head + "\`\\n\\nReady.",
+  reviewed_sha: data.head, recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
+`, { mode: 0o700 });
+
+    function start(target: typeof pr, patch: string, runs: ReturnType<typeof runFor>[], runId: string) {
+      writeFileSync(fixture, JSON.stringify({ pr: target, diff: patch, runs }));
+      writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" },
+        pull_request: eventName === "pull_request_target" ? target : undefined }));
+      writeFileSync(output, "");
+      return (step: string, extraEnv?: NodeJS.ProcessEnv) => {
+        const response = Bun.spawnSync([process.execPath, "--no-env-file", cli, step], {
+          env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+            GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: runId, GITHUB_OUTPUT: output, GITHUB_EVENT_PATH: event,
+            GITHUB_EVENT_NAME: eventName, GITHUB_REF: "refs/heads/main", GITHUB_SHA: target.base.sha, SHARED_SHA: head,
+            TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: configPath, PR_NUMBER: "2", HEAD_SHA: target.head.sha,
+            APP_ID: "123", APP_BOT: "staticfish-ai[bot]", GITHUB_STEP_SUMMARY: join(directory, "summary"),
+            PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key", ...extraEnv },
+        });
+        return { status: response.exitCode, log: response.stdout.toString(), error: response.stderr.toString() };
+      };
+    }
+
+    const oldRun = runFor(10, pr, "success");
+    let step = start(pr, diff, [oldRun], "1");
+    expect(step("prepare").status).toBe(0);
+    expect(step("reuse").log).toContain("no verified matching review");
+    expect(step("infer").status).toBe(0);
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").status).toBe(0);
+
+    const synced = { ...pr, base: { ...pr.base, sha: nextBase }, head: { ...pr.head, sha: nextHead } };
+    const staleBase = runFor(11, { ...synced, base: pr.base }, "success");
+    step = start(synced, diff, [staleBase, oldRun], "2");
+    expect(step("prepare").status).toBe(0);
+    expect(step("reuse", { APP_ID: "456" }).log).toContain("no verified matching review");
+    expect(step("reuse", { PROXY_KEY: "", PROXY_BASE_URL: "" }).log).toContain("skipping inference");
+    expect(readFileSync(output, "utf8")).toContain("reused=true");
+    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ reviewed_sha: nextHead, recommendation: "MERGE" });
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").error).toContain("did not pass the configured AI merge gate");
+    let published = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(published.at(-3).body).toContain(`Reviewed \`${nextHead}\` against \`${nextBase}\`.`);
+    expect(published.at(-3).body).toContain('"recommendation": "DO NOT MERGE"');
+    expect(published.at(-1)).toMatchObject({ endpoint: `repos/${baseRequest.repo}/statuses/${nextHead}`,
+      context: "ai-merge-gate", state: "failure" });
+
+    for (const conclusion of ["failure", "success"]) {
+      step = start(synced, diff, [runFor(12, synced, conclusion), staleBase], "3");
+      expect(step("prepare").status).toBe(0);
+      expect(step("reuse").log).toContain("skipping inference");
+      expect(step("plan").status).toBe(0);
+      expect(step("publish").status).toBe(conclusion === "success" ? 0 : 1);
+      published = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+      expect(published.at(-1)).toMatchObject({ state: conclusion });
+    }
+    expect(readFileSync(inference, "utf8")).toBe("one call\n");
+
+    step = start(synced, diff.replace("+new", "+different"), [], "4");
+    expect(step("prepare").status).toBe(0);
+    expect(step("reuse").log).toContain("no verified matching review");
+    expect(Bun.file(result).size).toBe(0);
+    expect(step("infer").status).toBe(0);
+    expect(readFileSync(inference, "utf8")).toBe("one call\none call\n");
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("reusable review is bound to the target and all code review inputs", () => {
+  const base = "b".repeat(40);
+  const request: Request = { ...baseRequest, task: "review", number: 2, head, base,
+    data: { diff: "patch", files: { README: "base context" }, evidence: [{ run: "1" }] } };
+  const review = { body: "Ready.", reviewed_sha: head, recommendation: "MERGE" as const,
+    confidence: 90, critical: 0, high: 0, medium: 0 };
+  const prefix = `<!-- staticfish:review:${base}:${head} -->\n`;
+  const cache = reviewCacheLine(request, review, prefix + review.body);
+  const comment = { id: 1, user: { type: "Bot", login: "staticfish-ai[bot]" },
+    performed_via_github_app: { id: 123 }, body: prefix + cache + review.body };
+  expect(findReusableReview(request, [comment], 123)).toEqual(review);
+  expect(findReusableReview(request, [{ ...comment, body: prefix + review.body }], 123)).toBeUndefined();
+  const invalidCache = cache.replace(/:[A-Za-z0-9+/=]+ -->/, ":e30= -->");
+  expect(findReusableReview(request, [{ ...comment, body: prefix + invalidCache + review.body }], 123)).toBeUndefined();
+  for (const changed of [
+    { repo: "test/another-repo" }, { number: 3 }, { base_ref: "release" }, { profile: "chattybox-review" as const },
+    { config: { review_gate: 90 } }, { shared_sha: base }, { overlay: "New guidance" }, { prompt_override: "New prompt" },
+    { data: { ...request.data, files: { README: "changed context" } } },
+    { data: { ...request.data, evidence: [{ run: "2" }] } },
+  ]) {
+    expect(findReusableReview({ ...request, ...changed }, [comment], 123)).toBeUndefined();
   }
 });
 
