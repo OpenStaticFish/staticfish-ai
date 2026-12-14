@@ -7,7 +7,7 @@ import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
-import { reviewBatches } from "../scripts/review-batches";
+import { combineIncremental, reviewBatches } from "../scripts/review-batches";
 import { filterDiff } from "../scripts/review-diff";
 import { findIncrementalReview, findReusableReview, reviewCacheLine } from "../scripts/review-reuse";
 import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
@@ -416,13 +416,12 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
     expect(step("reuse").log).toContain("reviewing changed patch sections incrementally");
     expect(step("infer").status).toBe(0);
     expect(readFileSync(inference, "utf8")).toBe("one call\none call\n");
-    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ incomplete: true,
-      prior_review: { recommendation: "MERGE" }, incremental_review: { reviewed_sha: nextHead } });
+    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ reviewed_sha: nextHead, recommendation: "MERGE" });
     expect(step("plan").status).toBe(0);
     expect(step("publish").status).toBe(1);
     const incrementalWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     expect(incrementalWrites.at(-3).body).toContain("Preserved previous review");
-    expect(incrementalWrites.at(-3).body).toContain('"incomplete": true');
+    expect(incrementalWrites.at(-3).body).toContain("staticfish:review-incremental:v1:");
     expect(incrementalWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -492,6 +491,22 @@ test("incremental reuse requires a verified compatible baseline and retains only
   expect(plan.body).toContain("Unresolved finding.");
   expect(plan.body).toContain("New finding.");
   expect(plan.body).toContain('"high_priority_issues": 2');
+  const combined = combineIncremental(current, prior, { ...prior, body: "New finding.", reviewed_sha: current.head });
+  expect(combined).toMatchObject({ recommendation: "DO NOT MERGE", high: 2, reviewed_sha: current.head });
+  expect(combined.body).toContain("Unresolved finding.");
+  expect(combined.body).toContain("New finding.");
+  expect(validate({ ...current, config: { review_gate: 75 } }, combined)).toMatchObject({ passes: false });
+  const clean = { ...prior, body: "No findings.", recommendation: "MERGE" as const, high: 0 };
+  const cleanCombined = combineIncremental(current, clean,
+    { ...clean, body: "Changed section is clear.", reviewed_sha: current.head });
+  expect(validate({ ...current, config: { review_gate: 75 } }, cleanCombined)).toMatchObject({ passes: true });
+  expect(combineIncremental(current, { ...clean, confidence: 76 },
+    { ...clean, confidence: 95, reviewed_sha: current.head }).confidence).toBe(76);
+  const newPrefix = `<!-- staticfish:review:${base}:${current.head} -->\n`;
+  const newComment = { ...comment, body: newPrefix + reviewCacheLine(current, combined, newPrefix) };
+  const next: Request = { ...current, head: "d".repeat(40),
+    data: { ...current.data, diff: patch("one", "updated") + patch("two", "newer") } };
+  expect(findIncrementalReview(next, [newComment], 123)).toEqual({ prior: combined, diff: patch("two", "newer") });
 });
 
 test("truncated compare responses fall back to the full diff from the pinned merge base", () => {

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { answerSchemas, contextLimit, modelId, textLimit } from "./contracts";
 import type { Request } from "./contracts";
 import { catalogBatches } from "./catalog-batches";
-import { reviewBatches, reviewInBatches } from "./review-batches";
+import { combineIncremental, reviewBatches, reviewInBatches } from "./review-batches";
 import type { ReviewPass } from "./review-batches";
 import { byteCount, clearState, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
 import { validate } from "./validate";
@@ -211,9 +211,7 @@ function runInference(): void {
   }
 
   if (request.incremental_prior) {
-    value = { incomplete: true,
-      reason: "Changed patch sections were reviewed against a verified baseline. Prior findings have not been revalidated; a complete full review is required before approval.",
-      prior_review: request.incremental_prior, incremental_review: value };
+    value = combineIncremental(request, request.incremental_prior, value);
   }
   const plan = validate(request, value);
   saveState("result.json", value);
