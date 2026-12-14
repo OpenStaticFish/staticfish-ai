@@ -1,10 +1,12 @@
 import { infer } from "./infer";
+import { snapshot } from "./review-diff";
 import { prepare } from "./prepare";
 import { pendingReview, publicationPlan, publish } from "./publish";
 import { reuseReview } from "./review-reuse";
 import { InputError } from "./runtime";
 
 const commands = new Map<string, () => void>([
+  ["snapshot", snapshot],
   ["prepare", prepare], ["reuse", reuseReview], ["infer", infer], ["pending", pendingReview],
   ["plan", publicationPlan], ["publish", publish],
 ]);

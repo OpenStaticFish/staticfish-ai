@@ -7,8 +7,9 @@ import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
-import { combineIncremental, reviewBatches } from "../scripts/review-batches";
+import { combineIncremental } from "../scripts/review-batches";
 import { filterDiff } from "../scripts/review-diff";
+import { catalogue, inspector } from "../scripts/review-tools";
 import { findIncrementalReview, findReusableReview, reviewCacheLine } from "../scripts/review-reuse";
 import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, triageLabels, validate } from "../scripts/validate";
@@ -176,19 +177,7 @@ test("a severity-based gate uses only the configured confidence and finding cuto
     .toBe(false);
 });
 
-test("oversized single lines are split without losing text or breaking Unicode", () => {
-  const header = "diff --git a/demo b/demo\n--- a/demo\n+++ b/demo\n@@ -0,0 +1 @@\n";
-  const diff = `${header}+${"🎮\\\"".repeat(40_000)}\n`;
-  const batches = reviewBatches(diff, 40_000);
-  expect(batches.length).toBeGreaterThan(2);
-  for (const batch of batches) {
-    expect(Buffer.byteLength(JSON.stringify(batch)) - 2).toBeLessThanOrEqual(40_000);
-    expect(batch.isWellFormed()).toBe(true);
-  }
-  expect(batches.join("").replaceAll(/StaticFish continuation: [^\n]*\n@@ [^\n]*\n/g, "")).toBe(diff);
-});
-
-test.each([false, true])("large PR review prepares the whole diff and consolidates all batches (weaker verdict: %s)", (weaker) => {
+test.each([false, true])("one selective session for large PRs (missing receipt: %s)", (missing) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-large-review-"));
   try {
     const base = "b".repeat(40);
@@ -216,27 +205,21 @@ esac
     writeFileSync(join(directory, "opencode"), `#!${process.execPath}
 const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
-const verdict = { body: "Needs a fix.", reviewed_sha: "${head}", recommendation: "MERGE WITH FIXES",
-  confidence: 85, critical: 0, high: 0, medium: 1 };
-if (data.review_body) {
-  if (data.review_body !== "é".repeat(12001)) process.exit(1);
-  console.log(JSON.stringify({ body: "Needs a fix." }));
-} else if (data.batch_reviews) {
-  if (data.diff || data.batch_reviews.map((item) => item.body).join(",") !== "${files.join(",")}") process.exit(1);
-  if (!${weaker}) console.log(JSON.stringify({ ...verdict, body: "é".repeat(12001) }));
-  else console.log(JSON.stringify({ ...verdict, body: "Ready.", recommendation: "MERGE", medium: 0 }));
-} else {
-  const file = /^diff --git a\\/(\\w+)/.exec(data.diff)?.[1];
-  if (!file || data.diff.match(/^diff --git /gm).length !== 1 || process.env.GH_TOKEN) process.exit(1);
-  console.log(JSON.stringify({ ...verdict, body: file }));
-}
+const config = await Bun.file(process.env.XDG_CONFIG_HOME + "/opencode/opencode.json").json();
+const command = config.mcp.servers.pinned.command;
+const snapshot = await Bun.file(command.at(-1)).json();
+if (data.diff || !snapshot.diff.includes("a/third") || process.env.GH_TOKEN || command[1] !== "-i"
+  || config.permissions.filter(p => p.effect === "allow").map(p => p.action).join() !== "pinned_inspect") process.exit(1);
+await Bun.write("${directory}/calls", (await Bun.file("${directory}/calls").text().catch(() => "")) + "x");
+console.log(JSON.stringify({ body: "Needs a fix.", reviewed_sha: "${head}", recommendation: "MERGE WITH FIXES",
+  receipt: ${missing} ? undefined : snapshot.receipt, confidence: 85, critical: 0, high: 0, medium: 1 }));
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
       TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
       GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, SHARED_SHA: head,
       GITHUB_STEP_SUMMARY: join(directory, "summary"), PROXY_BASE_URL: "https://test.invalid/v1",
-      PROXY_KEY: "fixture-proxy-key", GH_TOKEN: "fixture-github-token" };
+      REVIEW_OBJECTS: directory, PROXY_KEY: "fixture-proxy-key", GH_TOKEN: "fixture-github-token" };
     const command = [process.execPath, "--no-env-file", cli];
     const prepared = Bun.spawnSync([...command, "prepare"], { env, stderr: "pipe" });
     expect(prepared.stderr.toString()).toBe("");
@@ -244,28 +227,14 @@ if (data.review_body) {
     const work = join(directory, "staticfish");
     const request = JSON.parse(readFileSync(join(work, "request.json"), "utf8"));
     expect(request.data.diff).toBe(diff);
-    writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true,
-      config: { ...request.config, review_max_batches: 2 } }));
-    const capped = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
-    expect(capped.exitCode).toBe(0);
-    expect(capped.stdout.toString()).not.toContain("Reviewing batch");
-    expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
-    for (const config of [{ review_max_calls: 1 }, { review_max_input_bytes: 1000 }]) {
-      writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true, config }));
-      const limited = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
-      expect(limited.exitCode).toBe(0);
-      expect(limited.stdout.toString()).not.toContain("Reviewing batch 2/3");
-      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
-    }
-    writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true }));
     const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
     const progress = inferred.stdout.toString();
-    expect(progress).toContain("Reviewing batch 3/3");
-    expect(progress).toMatch(/Consolidating review reports, round 1, group 1\/1 completed \(\d+s, \d+s total\)/);
+    expect(progress).toContain("Reviewing pinned PR");
+    expect(readFileSync(join(directory, "calls"), "utf8")).toBe("x");
     expect(progress).not.toContain("diff --git");
     expect(progress).not.toContain("Needs a fix.");
     expect(progress).not.toContain("fixture-proxy-key");
-    if (weaker) {
+    if (missing) {
       expect(inferred.exitCode).toBe(0);
       expect(inferred.stderr.toString()).toContain("review is incomplete");
       expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
@@ -337,7 +306,9 @@ import { appendFileSync } from "node:fs";
 const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
 appendFileSync(${JSON.stringify(inference)}, "one call\\n");
-console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head + "\`\\n\\nReady.",
+const config = await Bun.file(process.env.XDG_CONFIG_HOME + "/opencode/opencode.json").json();
+const {receipt} = await Bun.file(config.mcp.servers.pinned.command.at(-1)).json();
+console.log(JSON.stringify({ receipt, body: "- **Reviewed Commit SHA:** \`" + data.head + "\`\\n\\nReady.",
   reviewed_sha: data.head, recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
 `, { mode: 0o700 });
 
@@ -352,7 +323,7 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
             GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: runId, GITHUB_OUTPUT: output, GITHUB_EVENT_PATH: event,
             GITHUB_EVENT_NAME: eventName, GITHUB_REF: "refs/heads/main", GITHUB_SHA: target.base.sha, SHARED_SHA: head,
             TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: configPath, PR_NUMBER: "2", HEAD_SHA: target.head.sha,
-            APP_ID: "123", APP_BOT: "staticfish-ai[bot]", GITHUB_STEP_SUMMARY: join(directory, "summary"),
+            REVIEW_OBJECTS: directory, APP_ID: "123", APP_BOT: "staticfish-ai[bot]", GITHUB_STEP_SUMMARY: join(directory, "summary"),
             PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key", ...extraEnv },
         });
         return { status: response.exitCode, log: response.stdout.toString(), error: response.stderr.toString() };
@@ -370,14 +341,7 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
     expect(pendingWrites.at(-2)).toMatchObject({ context: "ai-review", state: "pending" });
     expect(pendingWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "pending" });
     expect(step("reuse").log).toContain("no verified matching review");
-    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ incomplete: true });
-    expect(step("plan").status).toBe(0);
-    expect(step("publish").status).toBe(1);
-    const incompleteWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
-    expect(incompleteWrites.at(-2)).toMatchObject({ context: "ai-review", state: "failure" });
-    expect(incompleteWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
-    const requestPath = join(directory, "staticfish", "request.json");
-    writeFileSync(requestPath, JSON.stringify({ ...JSON.parse(readFileSync(requestPath, "utf8")), full_review: true }));
+    expect(Bun.file(result).size).toBe(0);
     expect(step("infer", { PROXY_KEY: "" }).status).toBe(0);
     expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ incomplete: true });
     expect(step("infer").status).toBe(0);
@@ -421,13 +385,16 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
     expect(step("publish").status).toBe(1);
     const incrementalWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
     expect(incrementalWrites.at(-3).body).toContain("Preserved previous review");
-    expect(incrementalWrites.at(-3).body).toContain("staticfish:review-incremental:v1:");
+    expect(incrementalWrites.at(-3).body).toContain("staticfish:review-incremental:v2:");
     expect(incrementalWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
     const beforeIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
     writeFileSync(result, JSON.stringify({ incomplete: true, reason: "Usage limit reached." }));
     expect(step("plan").status).toBe(0);
     expect(step("publish").status).toBe(1);
     const afterIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
+    const failures = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(failures.at(-2)).toMatchObject({ context: "ai-review", state: "failure" });
+    expect(failures.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
     expect(afterIncomplete).toHaveLength(beforeIncomplete.length + 1);
     expect(afterIncomplete.some(({ body }) => body === beforeIncomplete.at(-1)!.body)).toBe(true);
     expect(step("reuse").log).toContain("no verified matching review");
@@ -532,6 +499,15 @@ test("incremental reuse requires a verified compatible baseline and retains only
     .toBeUndefined();
 });
 
+test("catalogue analysis checks shape, duplicates, churn, placeholders and samples", () => {
+  expect(catalogue('{"a":{"message":"Hello {name}"},"b":{"message":"Before"}}',
+    '{"a":{"message":"Hello {user}"},"c":{"message":"New"}}')).toMatchObject({
+    added: 1, removed: 1, changed: 1, placeholderChanges: 1,
+  });
+  expect(() => catalogue("{}", '{"a":{},"a":{"message":"x"}}')).toThrow();
+  expect(() => catalogue("{}", '{"a":{"message":false}}')).toThrow();
+});
+
 test("truncated compare responses fall back to the full diff from the pinned merge base", () => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-pinned-diff-"));
   try {
@@ -545,11 +521,14 @@ test("truncated compare responses fall back to the full diff from the pinned mer
     }
     git("init", "--template=");
     writeFileSync(join(repo, "demo"), "original\n");
-    git("add", "demo");
+    writeFileSync(join(repo, ".env"), "secret fixture");
+    writeFileSync(join(repo, "unsafe"), "-----BEGIN PRIVATE KEY-----");
+    git("add", "demo", ".env", "unsafe");
+    git("update-index", "--add", "--cacheinfo", "120000", git("hash-object", "-w", "demo"), "link");
     git("commit", "-m", "Common ancestor");
     const ancestor = git("rev-parse", "HEAD");
     writeFileSync(join(repo, "demo"), "PR change one\nPR change two\n");
-    git("commit", "-am", "PR change");
+    git("commit", "-m", "PR change", "--", "demo");
     const pinnedHead = git("rev-parse", "HEAD");
     git("switch", "--detach", ancestor);
     writeFileSync(join(repo, "demo"), "Base branch moved\n");
@@ -591,6 +570,29 @@ process.exit(result.exitCode);
     expect(result.exitCode).toBe(0);
     const request = JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8"));
     expect(request.data.diff.trim()).toBe(git("diff", ancestor, pinnedHead));
+    const snapshot = { directory: repo, base, head: pinnedHead, diff: request.data.diff, receipt: "proof" };
+    const inspect = inspector(snapshot);
+    expect(() => inspect({ view: "finish" })).toThrow();
+    expect(inspect({ view: "inventory" }).rows).toMatchObject([{ file: "demo" }]);
+    expect(() => inspect({ view: "finish" })).toThrow();
+    expect(inspect({ view: "history" }).text).toContain("PR change");
+    expect(inspect({ view: "head", path: "demo" }).text).toContain("PR change one");
+    expect(inspect({ view: "base", path: "demo" }).text).toContain("Base branch moved");
+    for (const path of ["link", ".env", "unsafe", "../demo", "/etc/passwd", "HEAD:demo", ".git/config"]) {
+      expect(() => inspect({ view: "head", path })).toThrow();
+    }
+    expect(inspect({ view: "patch", id: 0 }).text).toContain("+PR change two");
+    expect(inspect({ view: "finish" })).toEqual({ receipt: "proof" });
+    const file = join(directory, "snapshot.json");
+    writeFileSync(file, JSON.stringify(snapshot));
+    const calls = ["inventory", "patch", "finish"].map((view, id) => JSON.stringify({
+      jsonrpc: "2.0", id, method: "tools/call", params: { name: "inspect", arguments: { view, id: 0 } },
+    }));
+    const server = Bun.spawnSync([process.execPath, "--no-env-file", join(import.meta.dir, "../scripts/review-tools.ts"), file],
+      { env: { PATH: "/usr/bin:/bin" }, stdin: Buffer.from(calls.join("\n") + "\n") });
+    expect(server.stderr.toString()).toBe("");
+    expect(server.exitCode).toBe(0);
+    expect(server.stdout.toString()).toContain("proof");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -961,13 +963,22 @@ test("catalog triage filters out unknown labels, preserves populated families, a
   expect(validate(request, { body: "", labels: ["wontfix"] })).toEqual({ kind: "skip" });
 });
 
-test("review excludes sensitive renames, private key patches, and binary sections", () => {
+test("review excludes sensitive renames, private keys and ambiguous binaries but keeps image metadata", () => {
   const normal = "diff --git a/file.yml b/file.yml\n@@ -1 +1 @@\n-old\n+new\n";
   const diff = normal
     + "diff --git a/.env b/demo.txt\n@@ -1 +1 @@\n-old\n+new\n"
     + "diff --git a/id.txt b/id.txt\n@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----\n"
     + "diff --git a/image.png b/image.png\nBinary files differ\n";
   expect(filterDiff(diff)).toEqual({ diff: normal, omitted_files: 3 });
+  const image = "diff --git a/a.ico b/a.ico\nindex 1234567..1234568\nBinary files a/a.ico and b/a.ico differ\n";
+  expect(filterDiff(image)).toEqual({ diff: image, omitted_files: 0 });
+  expect(filterDiff(image.replaceAll(".ico", ".exe")).omitted_files).toBe(1);
+  const plan = validate({ ...baseRequest, task: "review", head, data: filterDiff(image),
+    config: { review_verdict_json: true } }, { reviewed_sha: head, body: "Metadata reviewed.", confidence: 90,
+    recommendation: "MERGE", critical: 0, high: 0, medium: 0 });
+  expect(plan).toMatchObject({ passes: true });
+  if (plan.kind !== "review") throw new Error("Expected review");
+  expect(plan.body).toMatch(/metadata only; visual contents were not inspected\.\n\n## Machine Readable Verdict[\s\S]+```$/);
 });
 
 test("triage adds only available labels against the live issue and rejects changed issue text", () => {

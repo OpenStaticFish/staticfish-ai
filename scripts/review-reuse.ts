@@ -6,9 +6,21 @@ import { privateKey } from "./review-diff";
 import { byteCount, clearState, digest, env, InputError, loadJson, output, readRequest, saveState, summary } from "./runtime";
 import { validate } from "./validate";
 
-const cacheLine = /^<!-- staticfish:review:([0-9a-f]{40}):([0-9a-f]{40}) -->\n<!-- staticfish:review-cache:v1:([0-9a-f]{64}):([A-Za-z0-9+/]+={0,2}) -->\n/;
-const incrementalLine = /^<!-- staticfish:review-incremental:v1:([A-Za-z0-9+/]+={0,2}) -->\n/;
+const cacheLine = /^<!-- staticfish:review:([0-9a-f]{40}):([0-9a-f]{40}) -->\n<!-- staticfish:review-cache:v2:([0-9a-f]{64}):([A-Za-z0-9+/]+={0,2}) -->\n/;
+const incrementalLine = /^<!-- staticfish:review-incremental:v2:([A-Za-z0-9+/]+={0,2}) -->\n/;
 type Review = ReturnType<typeof answerSchemas.review.parse>;
+
+function encode(value: unknown) {
+  return Buffer.from(Bun.gzipSync(Buffer.from(JSON.stringify(value)))).toString("base64");
+}
+
+function decode(value: string) {
+  try {
+    return loadJson(Buffer.from(Bun.gunzipSync(Buffer.from(value, "base64"))).toString());
+  } catch {
+    throw new InputError("Invalid review cache");
+  }
+}
 
 function latestReview(comments: Comment[], appId: number): Comment | undefined {
   const candidates = comments.filter((comment) => comment.user.type === "Bot"
@@ -31,7 +43,7 @@ function sections(diff: string): Map<string, string> | undefined {
   if (!diff.startsWith("diff --git ")) return;
   const result = new Map<string, string>();
   for (const section of diff.split(/(?=^diff --git )/m)) {
-    const header = section.split("\n", 1)[0]!;
+    const header = digest(section.split("\n", 1)[0]!).slice(0, 32);
     if (result.has(header)) return;
     result.set(header, section);
   }
@@ -62,7 +74,7 @@ export function reviewFingerprint(request: Request): string {
 
 export function reviewHistory(body: string): string {
   const match = cacheLine.exec(body);
-  if (!match) return body;
+  if (!match) return body.replace(/^<!-- staticfish:review-(?:cache|incremental):v1:[^\n]+ -->\n/gm, "");
   return `<!-- staticfish:review:${match[1]}:${match[2]} -->\n`
     + body.slice(match[0].length).replace(incrementalLine, "");
 }
@@ -71,13 +83,12 @@ export function reviewCacheLine(request: Request, result: unknown, visibleCommen
   if ((request.data.omitted_files ?? 0) > 0) return "";
   const answer = answerSchemas.review.safeParse(result);
   if (!answer.success || privateKey.test(answer.data.body)) return "";
-  const encoded = Buffer.from(JSON.stringify(answer.data)).toString("base64");
-  const line = `<!-- staticfish:review-cache:v1:${reviewFingerprint(request)}:${encoded} -->\n`;
+  const line = `<!-- staticfish:review-cache:v2:${reviewFingerprint(request)}:${encode(answer.data)} -->\n`;
   const files = sections(request.data.diff ?? "");
-  const incremental = files ? `<!-- staticfish:review-incremental:v1:${Buffer.from(JSON.stringify({
+  const incremental = files ? `<!-- staticfish:review-incremental:v2:${encode({
     fingerprint: incrementalFingerprint(request),
     files: [...files].map(([header, patch]) => [header, digest(patch)]),
-  })).toString("base64")} -->\n` : "";
+  })} -->\n` : "";
   // Avoid exceeding the comment limit when the formatted report is already large.
   if (byteCount(visibleComment) + byteCount(line) > 65_536) return "";
   return byteCount(visibleComment) + byteCount(line) + byteCount(incremental) <= 65_536 ? line + incremental : line;
@@ -96,7 +107,7 @@ export function findIncrementalReview(request: Request, comments: Comment[], app
     const extra = incrementalLine.exec(comment.body.slice(match[0].length));
     if (!extra) return;
     try {
-      const cache = loadJson(Buffer.from(extra[1]!, "base64").toString("utf8")) as
+      const cache = decode(extra[1]!) as
         { fingerprint?: unknown; files?: unknown };
       if (cache.fingerprint !== incrementalFingerprint(request) || !Array.isArray(cache.files)) return;
       const old = new Map<string, string>();
@@ -111,7 +122,7 @@ export function findIncrementalReview(request: Request, comments: Comment[], app
       }
       // A removed patch may contain fixes or interactions absent from the current diff.
       if (invalid || [...old.keys()].some((header) => !current.has(header))) return;
-      const prior = answerSchemas.review.safeParse(loadJson(Buffer.from(match[4]!, "base64").toString("utf8")));
+      const prior = answerSchemas.review.safeParse(decode(match[4]!));
       if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) return;
       validate({ ...request, head: prior.data.reviewed_sha }, prior.data);
       const changed = [...current].filter(([header, patch]) => old.get(header) !== digest(patch))
@@ -132,7 +143,7 @@ export function findReusableReview(request: Request, comments: Comment[], appId:
     const match = cacheLine.exec(comment.body);
     if (!match || match[3] !== fingerprint) return;
     try {
-      const prior = answerSchemas.review.safeParse(loadJson(Buffer.from(match[4]!, "base64").toString("utf8")));
+      const prior = answerSchemas.review.safeParse(decode(match[4]!));
       if (!prior.success || prior.data.reviewed_sha !== match[2] || privateKey.test(prior.data.body)) return;
       const review = { ...prior.data, reviewed_sha: request.head };
       // Refresh the standard Markdown metadata line. Findings and citations are unchanged.
@@ -179,8 +190,7 @@ export function reuseReview(): void {
       console.log("StaticFish review reuse: verified baseline; reviewing changed patch sections incrementally");
       return;
     }
-    console.log("StaticFish review reuse: no verified matching review");
-    noBaseline(request);
+    console.log("StaticFish review reuse: no verified matching review; starting one pinned review session");
     return;
   }
   saveState("result.json", review);
@@ -191,7 +201,7 @@ export function reuseReview(): void {
 
 function noBaseline(request: Request): void {
   if (request.full_review) return;
-  const reason = "No verified matching review is available. Request a full review explicitly with workflow_dispatch and full-review; limits still apply.";
+  const reason = "Unable to verify the publishing App or review history.";
   saveState("result.json", { incomplete: true, reason });
   output("reused", "true");
   summary(`Incomplete review: ${reason}`);

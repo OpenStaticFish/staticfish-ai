@@ -19,7 +19,7 @@ on:
         type: boolean
         default: false
       full_review:
-        description: Explicitly request a bounded full review
+        description: Bypass cached reviews
         type: boolean
         default: false
 

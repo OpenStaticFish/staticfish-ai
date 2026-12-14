@@ -29,7 +29,7 @@ on:
         type: boolean
         default: false
       full-review:
-        description: Explicitly request a bounded full review on workflow_dispatch
+        description: Bypass reuse for a new review session on workflow_dispatch
         type: boolean
         default: false
       publish:
@@ -164,6 +164,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           APP_ID: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
         run: bun --no-env-file scripts/staticfish.ts reuse
+      - if: (inputs.task == 'review' || inputs.task == 'shadow') && steps.reuse.outputs.reused != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun --no-env-file scripts/staticfish.ts snapshot
       - if: steps.reuse.outputs.reused != 'true'
         run: bun install --global --trust @opencode/cli@2.3.0
       - if: inputs.tailscale && steps.reuse.outputs.reused != 'true'

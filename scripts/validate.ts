@@ -109,6 +109,12 @@ function validateReview(request: Request, result: unknown): Plan {
       && (gate.block_at !== "medium" || medium === 0)
     : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
   let markdown = display(body, textLimit, request.config.safe_markdown);
+  if (/^Binary files .* differ$/m.test(request.data.diff ?? "")) {
+    markdown += "\n\nImage changes: metadata only; visual contents were not inspected.";
+  }
+  if (/^diff --git .* b\/apps\/docs\/i18n\/[^/]+\/code\.json$/m.test(request.data.diff ?? "")) {
+    markdown += "\n\nDocumentation catalogues: structural checks and samples, not exhaustive translation or ICU validation.";
+  }
   const required = request.config.review_required_workflows ?? [];
   const ciPasses = required.every((path) => request.review_ci?.[path] === "success");
   if (required.length) {
