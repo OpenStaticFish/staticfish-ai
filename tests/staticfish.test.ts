@@ -7,9 +7,9 @@ import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
-import { reviewBatches } from "../scripts/review-batches";
+import { combineIncremental, reviewBatches } from "../scripts/review-batches";
 import { filterDiff } from "../scripts/review-diff";
-import { findReusableReview, reviewCacheLine } from "../scripts/review-reuse";
+import { findIncrementalReview, findReusableReview, reviewCacheLine } from "../scripts/review-reuse";
 import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, triageLabels, validate } from "../scripts/validate";
 
@@ -244,6 +244,20 @@ if (data.review_body) {
     const work = join(directory, "staticfish");
     const request = JSON.parse(readFileSync(join(work, "request.json"), "utf8"));
     expect(request.data.diff).toBe(diff);
+    writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true,
+      config: { ...request.config, review_max_batches: 2 } }));
+    const capped = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+    expect(capped.exitCode).toBe(0);
+    expect(capped.stdout.toString()).not.toContain("Reviewing batch");
+    expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
+    for (const config of [{ review_max_calls: 1 }, { review_max_input_bytes: 1000 }]) {
+      writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true, config }));
+      const limited = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
+      expect(limited.exitCode).toBe(0);
+      expect(limited.stdout.toString()).not.toContain("Reviewing batch 2/3");
+      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
+    }
+    writeFileSync(join(work, "request.json"), JSON.stringify({ ...request, full_review: true }));
     const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
     const progress = inferred.stdout.toString();
     expect(progress).toContain("Reviewing batch 3/3");
@@ -252,9 +266,9 @@ if (data.review_body) {
     expect(progress).not.toContain("Needs a fix.");
     expect(progress).not.toContain("fixture-proxy-key");
     if (weaker) {
-      expect(inferred.exitCode).toBe(1);
-      expect(inferred.stderr.toString()).toContain("less conservative");
-      expect(Bun.file(join(work, "result.json")).size).toBe(0);
+      expect(inferred.exitCode).toBe(0);
+      expect(inferred.stderr.toString()).toContain("review is incomplete");
+      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
     } else {
       expect(inferred.stderr.toString()).toBe("");
       expect(inferred.exitCode).toBe(0);
@@ -347,8 +361,25 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
 
     const oldRun = runFor(10, pr, "success");
     let step = start(pr, diff, [oldRun], "1");
+    expect(step("prepare", { FULL_REVIEW: "true" }).status).toBe(0);
+    expect(JSON.parse(readFileSync(join(directory, "staticfish", "request.json"), "utf8")).full_review)
+      .toBe(eventName === "workflow_dispatch");
     expect(step("prepare").status).toBe(0);
+    expect(step("pending").status).toBe(0);
+    const pendingWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(pendingWrites.at(-2)).toMatchObject({ context: "ai-review", state: "pending" });
+    expect(pendingWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "pending" });
     expect(step("reuse").log).toContain("no verified matching review");
+    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ incomplete: true });
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").status).toBe(1);
+    const incompleteWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(incompleteWrites.at(-2)).toMatchObject({ context: "ai-review", state: "failure" });
+    expect(incompleteWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
+    const requestPath = join(directory, "staticfish", "request.json");
+    writeFileSync(requestPath, JSON.stringify({ ...JSON.parse(readFileSync(requestPath, "utf8")), full_review: true }));
+    expect(step("infer", { PROXY_KEY: "" }).status).toBe(0);
+    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ incomplete: true });
     expect(step("infer").status).toBe(0);
     expect(step("plan").status).toBe(0);
     expect(step("publish").status).toBe(0);
@@ -382,13 +413,43 @@ console.log(JSON.stringify({ body: "- **Reviewed Commit SHA:** \`" + data.head +
 
     step = start(synced, diff.replace("+new", "+different"), [], "4");
     expect(step("prepare").status).toBe(0);
-    expect(step("reuse").log).toContain("no verified matching review");
-    expect(Bun.file(result).size).toBe(0);
+    expect(step("reuse").log).toContain("reviewing changed patch sections incrementally");
     expect(step("infer").status).toBe(0);
     expect(readFileSync(inference, "utf8")).toBe("one call\none call\n");
+    expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ reviewed_sha: nextHead, recommendation: "MERGE" });
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").status).toBe(1);
+    const incrementalWrites = readFileSync(writes, "utf8").trim().split("\n").map((line) => JSON.parse(line));
+    expect(incrementalWrites.at(-3).body).toContain("Preserved previous review");
+    expect(incrementalWrites.at(-3).body).toContain("staticfish:review-incremental:v1:");
+    expect(incrementalWrites.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
+    const beforeIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
+    writeFileSync(result, JSON.stringify({ incomplete: true, reason: "Usage limit reached." }));
+    expect(step("plan").status).toBe(0);
+    expect(step("publish").status).toBe(1);
+    const afterIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
+    expect(afterIncomplete).toHaveLength(beforeIncomplete.length + 1);
+    expect(afterIncomplete.some(({ body }) => body === beforeIncomplete.at(-1)!.body)).toBe(true);
+    expect(step("reuse").log).toContain("no verified matching review");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+}, 15_000);
+
+test("incomplete reviews cannot pass any gate or emit an approving verdict", () => {
+  const request: Request = { ...baseRequest, task: "review", head,
+    config: { review_gate: { min_confidence: 0, block_at: "critical" }, review_verdict_json: true } };
+  const plan = validate(request, { incomplete: true, reason: "Usage limit reached." });
+  expect(plan).toMatchObject({ kind: "review", passes: false, incomplete: true });
+  if (plan.kind !== "review") throw new Error("Expected review");
+  expect(plan.body).toContain('"recommendation": "DO NOT MERGE"');
+  expect(plan.body).toContain('"incomplete": true');
+  expect(reviewCacheLine(request, { incomplete: true, reason: "Usage limit reached." }, "")).toBe("");
+  const omitted = { ...request, data: { ...request.data, omitted_files: 1 } };
+  const modelAnswer = { body: "Ready.", reviewed_sha: head, recommendation: "MERGE", confidence: 100,
+    critical: 0, high: 0, medium: 0 };
+  expect(validate(omitted, modelAnswer)).toMatchObject({ kind: "review", passes: false, incomplete: true });
+  expect(reviewCacheLine(omitted, modelAnswer, "")).toBe("");
 });
 
 test("reusable review is bound to the target and all code review inputs", () => {
@@ -413,6 +474,62 @@ test("reusable review is bound to the target and all code review inputs", () => 
   ]) {
     expect(findReusableReview({ ...request, ...changed }, [comment], 123)).toBeUndefined();
   }
+});
+
+test("incremental reuse requires a verified compatible baseline and retains only changed sections", () => {
+  const base = "b".repeat(40);
+  const patch = (name: string, value: string) =>
+    `diff --git a/${name} b/${name}\n--- a/${name}\n+++ b/${name}\n@@ -1 +1 @@\n-old\n+${value}\n`;
+  const request: Request = { ...baseRequest, task: "review", number: 2, head, base,
+    data: { diff: patch("one", "first") + patch("two", "same"), files: { README: "context" } } };
+  const prior = { body: "Unresolved finding.", reviewed_sha: head, recommendation: "DO NOT MERGE" as const,
+    confidence: 80, critical: 0, high: 1, medium: 0 };
+  const prefix = `<!-- staticfish:review:${base}:${head} -->\n`;
+  const comment = { id: 1, user: { type: "Bot", login: "staticfish-ai[bot]" },
+    performed_via_github_app: { id: 123 }, body: prefix + reviewCacheLine(request, prior, prefix) };
+  const current: Request = { ...request, head: "c".repeat(40),
+    data: { ...request.data, diff: patch("one", "updated") + patch("two", "same") } };
+  expect(findIncrementalReview(current, [comment], 123)).toEqual({ prior, diff: patch("one", "updated") });
+  expect(findIncrementalReview(current, [comment], 456)).toBeUndefined();
+  expect(findIncrementalReview({ ...current, shared_sha: base }, [comment], 123)).toBeUndefined();
+  expect(findIncrementalReview({ ...current, data: { ...current.data, diff: patch("one", "updated") } }, [comment], 123))
+    .toBeUndefined();
+  expect(findIncrementalReview({ ...current, data: { ...current.data, files: { README: "changed" } } }, [comment], 123))
+    .toBeUndefined();
+  const plan = validate({ ...current, config: { review_gate: { min_confidence: 0, block_at: "critical" },
+    review_verdict_json: true } }, { incomplete: true, reason: "Incremental.",
+    prior_review: prior, incremental_review: { ...prior, body: "New finding.", reviewed_sha: current.head } });
+  expect(plan).toMatchObject({ kind: "review", passes: false, incomplete: true });
+  if (plan.kind !== "review") throw new Error("Expected review");
+  expect(plan.body).toContain("Unresolved finding.");
+  expect(plan.body).toContain("New finding.");
+  expect(plan.body).toContain('"high_priority_issues": 2');
+  const combined = combineIncremental(current, prior, { ...prior, body: "New finding.", reviewed_sha: current.head });
+  expect(combined).toMatchObject({ recommendation: "DO NOT MERGE", high: 2, reviewed_sha: current.head });
+  expect(combined.body).toContain("Unresolved finding.");
+  expect(combined.body).toContain("New finding.");
+  expect(validate({ ...current, config: { review_gate: 75 } }, combined)).toMatchObject({ passes: false });
+  const clean = { ...prior, body: "No findings.", recommendation: "MERGE" as const, high: 0 };
+  const cleanCombined = combineIncremental(current, clean,
+    { ...clean, body: "Changed section is clear.", reviewed_sha: current.head });
+  expect(validate({ ...current, config: { review_gate: 75 } }, cleanCombined)).toMatchObject({ passes: true });
+  expect(combineIncremental(current, { ...clean, confidence: 76 },
+    { ...clean, confidence: 95, reviewed_sha: current.head }).confidence).toBe(76);
+  const newPrefix = `<!-- staticfish:review:${base}:${current.head} -->\n`;
+  const newComment = { ...comment, body: newPrefix + reviewCacheLine(current, combined, newPrefix) };
+  const next: Request = { ...current, head: "d".repeat(40),
+    data: { ...current.data, diff: patch("one", "updated") + patch("two", "newer") } };
+  expect(findIncrementalReview(next, [newComment], 123)).toEqual({ prior: combined, diff: patch("two", "newer") });
+  const incomplete = { ...comment, id: 2, body: newPrefix + "Incomplete review." };
+  expect(findIncrementalReview(next, [comment, incomplete], 123)).toBeUndefined();
+  expect(findReusableReview(request, [comment, incomplete], 123)).toBeUndefined();
+  const oldUpdated = { ...comment, updated_at: "2026-12-14T00:00:02Z" };
+  const newerCreated = { ...incomplete, updated_at: "2026-12-14T00:00:01Z" };
+  expect(findIncrementalReview(current, [oldUpdated, newerCreated], 123)).toEqual({
+    prior, diff: patch("one", "updated"),
+  });
+  expect(findIncrementalReview(current, [oldUpdated, { ...newerCreated, updated_at: oldUpdated.updated_at }], 123))
+    .toBeUndefined();
 });
 
 test("truncated compare responses fall back to the full diff from the pinned merge base", () => {

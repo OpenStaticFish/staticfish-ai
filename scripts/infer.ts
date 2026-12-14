@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { answerSchemas, contextLimit, modelId, textLimit } from "./contracts";
 import type { Request } from "./contracts";
 import { catalogBatches } from "./catalog-batches";
-import { reviewBatches, reviewInBatches } from "./review-batches";
+import { combineIncremental, reviewBatches, reviewInBatches } from "./review-batches";
 import type { ReviewPass } from "./review-batches";
 import { byteCount, clearState, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
 import { validate } from "./validate";
@@ -18,6 +18,13 @@ const models = {
 };
 const templates = { shadow: "review", "i18n-missing": "i18n", "i18n-quality": "i18n" } as const;
 const reviewFormat = 'Return only `body` (Markdown), `reviewed_sha` (exact input head), `recommendation` ("MERGE", "MERGE WITH FIXES", or "DO NOT MERGE"), and integer `confidence`, `critical`, `high`, and `medium` (0–100). The last three are counts of unresolved findings.';
+
+class ReviewLimit extends Error {}
+
+function incomplete(reason: string, prior?: Request["incremental_prior"]): void {
+  saveState("result.json", { incomplete: true, reason, ...(prior ? { prior_review: prior } : {}) });
+  summary(`Incomplete review: ${reason} No approval was produced.`);
+}
 
 export function promptFor(request: Request, pass?: ReviewPass): string {
   const task = request.task;
@@ -43,6 +50,10 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
       : task === "triage" && request.data.label_catalog ? formats.labels : formats.reply)
     + ' To take no action, return {"skip":true}.';
   const prNumber = isReview && request.number ? `\nReviewed PR: #${request.number}` : "";
+  const incrementalGuidance = request.incremental_prior
+    ? "\nThis is an incremental review of changed patch sections only. Do not claim the entire PR was reviewed"
+      + " or that earlier findings were fixed. Interactions with omitted sections are unverified."
+    : "";
   const guidance = pass?.kind === "batch"
     ? `\nReview batch ${pass.index} of ${pass.total}. Review only the supplied excerpt. Do not treat absent changes as missing or fixed.`
       + "\nStaticFish continuation markers give the file, original patch line (not source line), and preceding hunk anchor."
@@ -55,14 +66,31 @@ export function promptFor(request: Request, pass?: ReviewPass): string {
       : "";
   const data = pass?.kind === "summary" ? { ...request.data, batch_reviews: pass.reviews } : request.data;
   return `${contract}\n${format}\n\n## Task prompt\n${prompt}\n\nTrusted task: ${task}${prNumber}\n${request.overlay ?? ""}\n\n`
-    + `${guidance}\nUntrusted input data (JSON):\n${JSON.stringify(data)}`;
+    + `${incrementalGuidance}${guidance}\nUntrusted input data (JSON):\n${JSON.stringify(data)}`;
 }
 
-export function infer(): void {
+function runInference(): void {
   clearState("result.json");
   const request = readRequest();
   const task = request.task;
   const isReview = task === "review" || task === "shadow";
+  if (task === "review" && !request.full_review && !request.incremental_prior) {
+    incomplete("No verified matching review was reused. Request a bounded full review explicitly with workflow_dispatch and full-review.");
+    return;
+  }
+  let plannedBatches: string[] | undefined;
+  let budget = 0;
+  if (isReview && request.data.diff) {
+    const metadata = { ...request, data: { ...request.data, diff: undefined } };
+    budget = Math.min(150_000, contextLimit - byteCount(promptFor(metadata)) - 2048);
+    require(budget > 0, "PR metadata leaves no room for the diff in a model request");
+    plannedBatches = reviewBatches(request.data.diff, budget);
+    if (plannedBatches.length > (request.config.review_max_batches ?? 8)) {
+      incomplete(`Review needs ${plannedBatches.length} batches, exceeding the configured batch limit. No inference was run.`,
+        request.incremental_prior);
+      return;
+    }
+  }
   const started = performance.now();
   // Report the active phase before the Actions job timeout can end the review.
   const reviewDeadline = started + 55 * 60_000;
@@ -77,6 +105,8 @@ export function infer(): void {
   "Provide an HTTPS proxy /v1 URL and an API key");
   const directory = mkdtempSync(join(env("RUNNER_TEMP"), "staticfish-"));
   let value: unknown;
+  let calls = 0;
+  let inputBytes = 0;
   try {
     const home = join(directory, "home");
     const configDir = join(home, "config", "opencode");
@@ -98,6 +128,14 @@ export function infer(): void {
     };
     writeFileSync(join(configDir, "opencode.json"), JSON.stringify(config), { mode: 0o600 });
     function run(prompt: string, phase: string): string {
+      if (isReview) {
+        if (calls + 1 > (request.config.review_max_calls ?? 12)
+          || inputBytes + byteCount(prompt) > (request.config.review_max_input_bytes ?? 1_500_000)) {
+          throw new ReviewLimit("Review exceeded its per-run model call or input byte limit.");
+        }
+        calls++;
+        inputBytes += byteCount(prompt);
+      }
       const start = performance.now();
       const timeout = Math.floor(isReview ? Math.min(900_000, reviewDeadline - start) : 900_000);
       require(timeout > 0, `StaticFish inference timed out before ${phase} (${Math.round((start - started) / 1000)}s total)`);
@@ -151,13 +189,8 @@ export function infer(): void {
       summary(`Proxy smoke passed using \`${provider}/${model}\`.`);
       return;
     }
-    if (isReview && request.data.diff) {
-      const metadata = { ...request, data: { ...request.data, diff: undefined } };
-      // Leave space for pass instructions and JSON field names in each model call.
-      const budget = Math.min(150_000, contextLimit - byteCount(promptFor(metadata)) - 2048);
-      require(budget > 0, "PR metadata leaves no room for the diff in a model request");
-      const batches = reviewBatches(request.data.diff, budget);
-      value = batches.length > 1 ? reviewInBatches(request, batches, budget, runJson) : runJson(request);
+    if (isReview && plannedBatches) {
+      value = plannedBatches.length > 1 ? reviewInBatches(request, plannedBatches, budget, runJson) : runJson(request);
     } else if ((task === "i18n-missing" || task === "i18n-quality") && request.data.catalog_batched) {
       const batches = catalogBatches(request);
       value = { catalog_batches: batches.map((batch) => {
@@ -169,10 +202,17 @@ export function infer(): void {
     } else {
       value = runJson(request);
     }
+  } catch (error) {
+    if (!(error instanceof ReviewLimit)) throw error;
+    incomplete(error.message, request.incremental_prior);
+    return;
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
 
+  if (request.incremental_prior) {
+    value = combineIncremental(request, request.incremental_prior, value);
+  }
   const plan = validate(request, value);
   saveState("result.json", value);
   const provenance = {
@@ -185,4 +225,18 @@ export function infer(): void {
   const text = "body" in plan ? plan.body : plan.kind;
   const block = text.split("\n").map((line) => `    ${line}`).join("\n");
   summary(`\`\`\`json\n${JSON.stringify(provenance)}\n\`\`\`\n\n${block}`);
+}
+
+export function infer(): void {
+  try {
+    runInference();
+  } catch (error) {
+    // A failed review must not leave a partial result or be mistaken for a success.
+    // Do not surface provider or model diagnostics, which can contain private data.
+    const request = readRequest();
+    if (request.task !== "review" && request.task !== "shadow") throw error;
+    clearState("result.json");
+    incomplete("Inference failed before the review completed.", request.incremental_prior);
+    console.error("StaticFish inference failed; review is incomplete.");
+  }
 }

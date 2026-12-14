@@ -348,6 +348,8 @@ export function prepare(): void {
   const request: Request = {
     task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
     shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},
+    full_review: task === "review" && process.env.GITHUB_EVENT_NAME === "workflow_dispatch"
+      && process.env.FULL_REVIEW === "true",
   };
   if (tree && task !== "smoke") {
     const data = collect(api, event, request, tree);
@@ -380,5 +382,6 @@ export function prepare(): void {
   require(byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
     "Request metadata exceeds the context budget");
   saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));
+  if (task === "review" && config.review_gate != null) output("gate", "true");
   output("ready", "true");
 }

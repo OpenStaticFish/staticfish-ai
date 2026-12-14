@@ -1,11 +1,12 @@
 import { infer } from "./infer";
 import { prepare } from "./prepare";
-import { publicationPlan, publish } from "./publish";
+import { pendingReview, publicationPlan, publish } from "./publish";
 import { reuseReview } from "./review-reuse";
 import { InputError } from "./runtime";
 
 const commands = new Map<string, () => void>([
-  ["prepare", prepare], ["reuse", reuseReview], ["infer", infer], ["plan", publicationPlan], ["publish", publish],
+  ["prepare", prepare], ["reuse", reuseReview], ["infer", infer], ["pending", pendingReview],
+  ["plan", publicationPlan], ["publish", publish],
 ]);
 
 if (import.meta.main) {
