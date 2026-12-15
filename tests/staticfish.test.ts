@@ -174,7 +174,13 @@ test("a severity-based gate uses only the configured confidence and finding cuto
     .toBe(false);
 });
 
-test.each([false, true])("one selective session for large PRs (missing diff read: %s)", (missing) => {
+test.each([
+  ["valid", ""], ["fenced", ""], ["missing", "No completed read"],
+  ["incomplete", "insufficient evidence"], ["invalid", "single valid JSON"],
+  ["stale", "No final review text"], ["wrong-head", "different commit"],
+  ["truncated", "did not finish normally"], ["error", "session error"],
+  ["schema", "required verdict format"], ["multiple", "Multiple review answers"],
+])("one selective session for large PRs (%s)", (scenario, reason) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-large-review-"));
   try {
     const base = "b".repeat(40);
@@ -205,10 +211,20 @@ const config = await Bun.file(process.env.XDG_CONFIG_HOME + "/opencode/opencode.
 if (data.diff || !(await Bun.file("review.diff").text()).includes("a/third") || process.env.GH_TOKEN || config.mcp
   || config.permissions.filter(p => p.effect === "allow").map(p => p.action).join() !== "read,glob,grep") process.exit(1);
 await Bun.write("${directory}/calls", (await Bun.file("${directory}/calls").text().catch(() => "")) + "x");
-if (!${missing}) console.log(JSON.stringify({ type: "tool_use", part: { tool: "read", state: { status: "completed", input: { path: "review.diff" } } } }));
-console.log(JSON.stringify({ type: "text", part: { text: JSON.stringify({ body: "Needs a fix.", reviewed_sha: "${head}",
-  recommendation: "MERGE WITH FIXES", confidence: 85, critical: 0, high: 0, medium: 1 }) } }));
-console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
+const scenario = ${JSON.stringify(scenario)};
+const read = { type: "tool_use", part: { tool: "read", state: { status: "completed", input: { path: "review.diff" } } } };
+if (scenario !== "missing") console.log(JSON.stringify(read));
+let text = JSON.stringify({ body: "Needs a fix.", reviewed_sha: scenario === "wrong-head" ? "${base}" : "${head}",
+  recommendation: "MERGE WITH FIXES", confidence: 85, critical: 0, high: 0, medium: 1 });
+if (scenario === "fenced") text = "\`\`\`json\\n" + text + "\\n\`\`\`";
+if (scenario === "incomplete") text = '{"incomplete":true}';
+if (scenario === "invalid") text = "private-diagnostic" + text;
+if (scenario === "schema") text = '{"body":"private-diagnostic"}';
+if (scenario === "error") console.log(JSON.stringify({ type: "error", message: "private-diagnostic" }));
+if (scenario === "multiple") console.log(JSON.stringify({ type: "text", part: { text: "private-diagnostic" } }));
+console.log(JSON.stringify({ type: "text", part: { text } }));
+if (scenario === "stale") console.log(JSON.stringify(read));
+console.log(JSON.stringify({ type: "step_finish", part: { reason: scenario === "truncated" ? "length" : "stop" } }));
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
@@ -230,10 +246,13 @@ console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
     expect(progress).not.toContain("diff --git");
     expect(progress).not.toContain("Needs a fix.");
     expect(progress).not.toContain("fixture-proxy-key");
-    if (missing) {
+    if (reason) {
       expect(inferred.exitCode).toBe(0);
       expect(inferred.stderr.toString()).toContain("review is incomplete");
-      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8"))).toMatchObject({ incomplete: true });
+      const result = readFileSync(join(work, "result.json"), "utf8");
+      expect(JSON.parse(result)).toMatchObject({ incomplete: true, reason: expect.stringContaining(reason) });
+      expect(result + inferred.stderr.toString() + progress + readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"))
+        .not.toContain("private-diagnostic");
     } else {
       expect(inferred.stderr.toString()).toBe("");
       expect(inferred.exitCode).toBe(0);
