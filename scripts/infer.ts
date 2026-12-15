@@ -56,6 +56,46 @@ Explain coverage limits, including binary images (metadata only). If evidence is
     + `${guidance}\nUntrusted input data (JSON):\n${JSON.stringify(request.data)}`;
 }
 
+// Only static messages from this module may reach Actions logs and PR comments.
+class ReviewFailure extends Error {}
+
+function reviewAnswer(text: string, project: string): string {
+  let readDiff = false;
+  let answer: string | undefined;
+  let multiple = false;
+  let stopped = false;
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let event;
+    try { event = JSON.parse(line); } catch { throw new ReviewFailure("Invalid OpenCode event stream."); }
+    const part = event?.part;
+    if (event?.type === "error") throw new ReviewFailure("OpenCode reported a session error.");
+    if (event?.type === "step_start" || event?.type === "tool_use") {
+      // Never use an interim answer from before the last tool call.
+      answer = undefined;
+      multiple = false;
+      stopped = false;
+    }
+    if (event?.type === "tool_use" && part?.tool === "read" && part.state?.status === "completed") {
+      const path = part.state.input?.path;
+      if (typeof path === "string" && resolve(project, path) === join(project, "review.diff")) readDiff = true;
+    }
+    if (event?.type === "text") {
+      if (answer !== undefined) multiple = true;
+      answer = part?.text;
+      stopped = false;
+    }
+    if (event?.type === "step_finish") stopped = part?.reason === "stop";
+  }
+  if (!stopped) throw new ReviewFailure("OpenCode did not finish normally.");
+  if (!readDiff) throw new ReviewFailure("No completed read of review.diff was recorded.");
+  if (multiple) throw new ReviewFailure("Multiple review answers were returned in the final step.");
+  if (typeof answer !== "string" || !answer.trim()) throw new ReviewFailure("No final review text was returned.");
+  // Accept a single wrapped JSON document, never prose or multiple verdicts.
+  const trimmed = answer.trim();
+  return /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/i.exec(trimmed)?.[1] ?? trimmed;
+}
+
 function runInference(): void {
   clearState("result.json");
   const request = readRequest();
@@ -118,32 +158,37 @@ function runInference(): void {
       });
       const end = performance.now();
       const elapsed = `${Math.round((end - start) / 1000)}s, ${Math.round((end - started) / 1000)}s total`;
+      if (isReview && result.exitedDueToTimeout) throw new ReviewFailure("OpenCode timed out.");
       require(!result.exitedDueToTimeout, `StaticFish inference timed out during ${phase} (${elapsed})`);
       console.log(`StaticFish inference: ${phase} ${result.success ? "completed" : "failed"} (${elapsed})`);
+      if (isReview && !result.success) throw new ReviewFailure("OpenCode exited unsuccessfully.");
       require(result.success, "OpenCode failed; verify the provider and proxy configuration");
       const text = result.stdout.toString().trim();
-      require(!text.includes(key), "OpenCode returned an unsafe response");
-      if (!isReview) return text;
-      // Only trust native tool events, never a model claim that it read the patch.
-      const events = text.split("\n").map((line) => JSON.parse(line));
-      require(events.some(({ type, part }) => type === "tool_use" && part.tool === "read"
-        && part.state.status === "completed" && resolve(project, part.state.input.path) === join(project, "review.diff"))
-        && events.at(-1)?.part?.reason === "stop", "Incomplete review");
-      return events.filter(({ type }) => type === "text").at(-1)?.part.text;
+      if (text.includes(key)) throw new ReviewFailure("OpenCode returned an unsafe response.");
+      return isReview ? reviewAnswer(text, project) : text;
     }
     function jsonAnswer(prompt: string, phase: string): unknown {
       const answer = run(prompt, phase);
-      require(answer && byteCount(answer) <= 120_000, "Inference returned empty or oversized output");
-      return loadJson(answer);
+      if (!answer || byteCount(answer) > 120_000) throw new ReviewFailure("Inference returned empty or oversized output.");
+      try { return loadJson(answer); } catch (error) {
+        if (isReview) throw new ReviewFailure("The final review was not a single valid JSON document.");
+        throw error;
+      }
     }
     function runJson(input: Request): unknown {
       const prompt = promptFor(input);
       if (input.data.catalog_batched) require(byteCount(prompt) <= contextLimit, "Model request exceeds the context budget");
       const result = jsonAnswer(prompt, isReview ? "Reviewing pinned PR" : "Running model");
       if (!isReview) return result;
-      const review = parse(answerSchemas.review, result, "Invalid review verdict");
+      if (result && typeof result === "object" && "incomplete" in result && result.incomplete === true) {
+        throw new ReviewFailure("The reviewer reported insufficient evidence.");
+      }
+      const parsed = answerSchemas.review.safeParse(result);
+      if (!parsed.success) throw new ReviewFailure("The review did not match the required verdict format.");
+      const review = parsed.data;
+      if (review.reviewed_sha !== input.head) throw new ReviewFailure("The review targeted a different commit.");
       review.body = review.body.replaceAll("\r\n", "\n");
-      validate(input, review);
+      try { validate(input, review); } catch { throw new ReviewFailure("The review failed publication validation."); }
       return review;
     }
     if (task === "smoke") {
@@ -189,7 +234,8 @@ export function infer(): void {
     const request = readRequest();
     if (request.task !== "review" && request.task !== "shadow") throw error;
     clearState("result.json");
-    incomplete("Inference failed before the review completed.");
-    console.error("StaticFish inference failed; review is incomplete.");
+    const reason = error instanceof ReviewFailure ? error.message : "Inference failed before the review completed.";
+    incomplete(reason);
+    console.error(`StaticFish review is incomplete: ${reason}`);
   }
 }
