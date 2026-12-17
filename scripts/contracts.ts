@@ -8,6 +8,7 @@ export type Task = z.infer<typeof tasks>;
 export const profiles = z.enum(["chattybox-review", "chattybox-default", "zigcraft", "custom"]);
 export const modelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/);
 export const sha = z.string().regex(/^[0-9a-f]{40}$/);
+export const localeId = z.string().regex(/^[A-Za-z]{2,8}(?:[-_][A-Za-z0-9]{1,8}){0,4}$/);
 export const textLimit = 24_000;
 export const contextLimit = 240_000;
 
@@ -41,6 +42,7 @@ export const policy = z.object({
   audit_paths: paths.optional(),
   audit_label: z.string().optional(),
   catalogs: strings.optional(),
+  locales: z.array(localeId).optional(),
   prompts: strings.optional(),
   prompt_overrides: strings.optional(),
 });
@@ -57,6 +59,7 @@ export const requestSchema = z.object({
   shared_sha: sha,
   run_id: z.string().regex(/^\d+$/),
   config: policy,
+  locale: localeId.optional(),
   config_blob: sha.nullable(),
   overlay: z.string().optional(),
   overlay_blob: sha.optional(),

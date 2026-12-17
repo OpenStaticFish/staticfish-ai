@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from "node:util";
 import { structuredPatch } from "diff";
 import { catalogBatches, mergeCatalog } from "./catalog-batches";
 import { answerSchemas, textLimit } from "./contracts";
-import type { Plan, Request } from "./contracts";
+import type { Plan, Policy, Request } from "./contracts";
 import { byteCount, checkedPath, digest, parse, require } from "./runtime";
 
 function display(text: string, limit: number, safeMarkdown = false): string {
@@ -66,6 +66,15 @@ export function changedCatalog(before: unknown, source: unknown, after: unknown,
   return changed;
 }
 
+export function passesGate(gate: Policy["review_gate"], review: ReturnType<typeof answerSchemas.review.parse>): boolean {
+  const { confidence, critical, high, medium, recommendation } = review;
+  return gate != null && typeof gate === "object"
+    ? confidence >= gate.min_confidence && critical === 0
+      && (gate.block_at === "critical" || high === 0)
+      && (gate.block_at !== "medium" || medium === 0)
+    : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
+}
+
 function validateReview(request: Request, result: unknown): Plan {
   if (result !== null && typeof result === "object" && !Array.isArray(result)
     && Object.keys(result).every((key) => ["incomplete", "reason"].includes(key))
@@ -83,15 +92,11 @@ function validateReview(request: Request, result: unknown): Plan {
     }, null, 2)}\n\`\`\``;
     return { kind: "review", body, gate: request.config.review_gate != null, passes: false, incomplete: true };
   }
-  const { body, reviewed_sha, recommendation, confidence, critical, high, medium } =
-    parse(answerSchemas.review, result, "Invalid review verdict");
+  const review = parse(answerSchemas.review, result, "Invalid review verdict");
+  const { body, reviewed_sha, recommendation, confidence, critical, high, medium } = review;
   require(reviewed_sha === request.head, "Review response does not match the pinned head");
   const gate = request.config.review_gate;
-  const findingsPass = gate != null && typeof gate === "object"
-    ? confidence >= gate.min_confidence && critical === 0
-      && (gate.block_at === "critical" || high === 0)
-      && (gate.block_at !== "medium" || medium === 0)
-    : recommendation === "MERGE" && !critical && !high && !medium && confidence >= (gate ?? 0);
+  const findingsPass = passesGate(gate, review);
   let markdown = display(body, textLimit, request.config.safe_markdown);
   const required = request.config.review_required_workflows ?? [];
   const ciPasses = required.every((path) => request.review_ci?.[path] === "success");
@@ -204,7 +209,8 @@ function validateCatalogBatches(request: Request, mode: "i18n-missing" | "i18n-q
   }
   if (!Object.keys(changes).length) return { kind: "skip" };
   return { kind: "patch", body: `Updated translations across ${batches.length} validated batches.`,
-    title: `${mode}: update catalogs`, changes, key: request.revision };
+    title: `${mode}: update ${request.locale ? `${request.locale} ` : ""}catalogs`, changes,
+    key: request.locale ? `${request.locale}-${request.revision}` : request.revision };
 }
 
 export function validate(request: Request, result: unknown): Plan {

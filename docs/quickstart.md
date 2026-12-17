@@ -2,6 +2,12 @@
 
 Start in a test repository. You can exercise inference before installing a GitHub App or enabling publication.
 
+## Ready-to-copy callers
+
+1. Configure a protected `staticfish` [environment](configuration.md#network-access) on the default branch with proxy and [publishing credentials](github-app.md). For a private proxy, add `tailscale: true` and the authorized tag to each model caller.
+2. Copy the desired [examples](../examples) into `.github/workflows/`. Review includes manual smoke, evidence, shadow and review. Conversations handles triage and slash commands. Automatic reviews and conversations **publish**; use `publish: false` during rollout. Translations default to preview.
+3. Omit `profile` and `model` to inherit the central model. Add `.github/staticfish/review.md` only for a complete custom template. Configure [locale patterns](configuration.md#one-policy-for-multiple-locales) or [merge verification](configuration.md#verify-a-merge-gate) as needed.
+
 ## Pilot in this repository
 
 The **StaticFish AI pilot** workflow is manual and runs from `main`. `evidence` verifies GitHub context collection and the reusable workflow without proxy credentials. Supply a same-repository PR number and its exact head SHA. The `smoke` and `review` tasks join the private tailnet; configure `STATICFISH_PROXY_URL`, `STATICFISH_PROXY_KEY`, `STATICFISH_TS_CLIENT_ID`, and `STATICFISH_TS_AUDIENCE` in this repository first. Review is a dry run unless you explicitly select `publish` and configure the [GitHub App](github-app.md).
@@ -22,7 +28,7 @@ Add an Actions secret called `STATICFISH_PROXY_URL` containing the HTTPS Respons
 }
 ```
 
-Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch. Replace `FULL_COMMIT_SHA` with the reviewed commit from [StaticFish AI](https://github.com/OpenStaticFish/staticfish-ai/commits/main).
+Add the following as `.github/workflows/staticfish-smoke.yml` on the default branch.
 
 ```yaml
 name: StaticFish AI smoke
@@ -35,7 +41,7 @@ jobs:
       issues: read
       pull-requests: read
       id-token: write
-    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@FULL_COMMIT_SHA
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
     with:
       task: smoke
     secrets:
@@ -68,7 +74,7 @@ jobs:
       issues: read
       pull-requests: read
       id-token: write
-    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@FULL_COMMIT_SHA
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
     with:
       task: review
       pr-number: ${{ fromJSON(format('{0}', inputs.pr_number)) }}

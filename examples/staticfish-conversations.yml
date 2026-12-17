@@ -1,0 +1,25 @@
+name: StaticFish conversations
+on:
+  issues:
+    types: [opened]
+  issue_comment:
+    types: [created]
+
+jobs:
+  respond:
+    if: >-
+      github.event_name == 'issues' ||
+      startsWith(github.event.comment.body, '/staticfish') ||
+      startsWith(github.event.comment.body, '/oc') ||
+      startsWith(github.event.comment.body, '/opencode')
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
+    with:
+      task: ${{ github.event_name == 'issues' && 'triage' || 'slash' }}
+      environment: staticfish
+      publish: true

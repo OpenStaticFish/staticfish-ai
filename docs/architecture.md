@@ -2,7 +2,7 @@
 
 ## Shared workflows
 
-StaticFish AI exposes one reusable `workflow_call` entry point. A consuming repository keeps a short caller workflow for its events, schedules, and permissions. It pins the shared workflow to a commit SHA and chooses its own provider profile and review policy. Project-specific Markdown additions and full task-prompt overrides are read from a trusted revision. The workflow's response contract stays separate.
+StaticFish AI exposes `run.yml` for tasks and `verify.yml` for read-only merge checks. A consuming repository keeps a short caller workflow for events, schedules, and permissions. The [examples](../examples) follow `main` and inherit the shared model. Project-specific Markdown additions and full task-prompt overrides are read from a trusted revision. The workflow's response contract stays separate.
 
 The shared repository owns the pinned Bun runtime and OpenCode CLI, default Markdown prompts, context collection, and output validation. The TypeScript runner separates preparation, inference, validation, and publishing. Jobs install dependencies from the frozen Bun lockfile before any task-specific credentials are passed to a script. A run records the workflow revision, prompt revision, CLI version, provider/model and reasoning settings, and relevant source SHAs. The shared default model is read from the shared repository's default branch at run time rather than the pinned workflow revision; the selected model is recorded in the prepared request. Model output can still vary.
 

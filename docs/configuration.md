@@ -87,3 +87,29 @@ All fields below are optional.
 - `prompts` appends repository-specific Markdown to the default task prompt; use it for project priorities, e.g. renderer lifecycle, coordinate math, or module-specific focus.
 - `prompt_overrides` replaces the default task Markdown by task name. Files must be tracked on the trusted default-branch revision, nonempty, and at most 16 KB per override. If both settings target a task, the override replaces the default and `prompts` is appended after it. The shared response contract and tool/publishing limits always apply; use `body` for any custom headings or tables. Neither setting changes `smoke` or `evidence`.
 - The [default prompts](../prompts) cover review, audit, triage, and the other supported tasks. The test-writer and visual Markdown are opt-in reference templates for future workflow integrations; they are not callable tasks today.
+
+### Repository templates
+
+With no explicit mapping, `.github/staticfish/<task>.md` **replaces** the shared task template. Start from the [shared review template](../prompts/review.md) and tailor the headings and recommendation criteria. The same trusted branch, 16 KB limit and response contract apply. Shadow falls back to `review.md`; both translation tasks fall back to `i18n.md`. Smoke and evidence ignore these files. Existing `prompts` or `prompt_overrides` mappings take precedence and disable discovery for that task. Keep `prompts` for short append-only guidance.
+
+### One policy for multiple locales
+
+Add these fields to `.github/staticfish-ai.json` and pass `locale: ${{ inputs.locale }}` as in the [translation caller](../examples/staticfish-translations.yml):
+
+```json
+{
+  "locales": ["fr", "de", "pt-BR"],
+  "catalogs": {
+    "packages/i18n/src/dashboard/{locale}.json": "packages/i18n/src/dashboard/en.json",
+    "apps/docs/i18n/{locale}/code.json": "apps/docs/i18n/en/code.json"
+  }
+}
+```
+
+One run selects one allowlisted locale. All targets must use `{locale}` and expand to distinct existing JSON files. Sources stay fixed. Proposal branches include the locale and revision. Existing literal mappings work unchanged without a locale input.
+
+### Verify a merge gate
+
+Set `review_gate` and `review_verdict_json: true` on the default branch. Set `STATICFISH_BOT_ID` to the publishing bot's numeric **user ID**, not the App ID. Copy the [verification job](../examples/staticfish-verify.yml) into CI and require it before merge validation. Match the review trigger and eligibility rules. If your review caller has another name, set `review-workflow` to its full path, e.g. `.github/workflows/opencode-pr.yml`. Pass the same `config-path` as the reviewer. Outside PR events supply trusted `pr-number`, `base-sha` and `head-sha`.
+
+The read-only verifier waits up to an hour for the latest App status, a completed successful review workflow and an App verdict bound to the same run, PR, base, head and policy blob. It rechecks the live PR and applies the base policy. Run a fresh review after upgrading: older reports lack the run marker. Trigger fresh validation when the base advances. Avoid circular dependencies: the review must not require the workflow that waits on it.

@@ -306,7 +306,10 @@ if (process.argv.includes("--input")) {
     writeFileSync(commentsPath, JSON.stringify(comments));
   }
 } else if (endpoint.includes("/git/trees/")) {
-  console.log(JSON.stringify({ tree: [{ path: "${configPath}", sha: "${configBlob}", mode: "100644", size: ${config.length} }] }));
+  console.log(JSON.stringify({ tree: [{ path: "${configPath}", sha: "${configBlob}", mode: "100644", size: ${config.length} },
+    { path: ".github/staticfish/review.md", sha: "${head}", mode: "100644", size: 18 }] }));
+} else if (endpoint.endsWith("/git/blobs/${head}")) {
+  console.log(JSON.stringify({ content: Buffer.from("Custom PR template").toString("base64") }));
 } else if (endpoint.endsWith("/git/blobs/${configBlob}")) {
   console.log(JSON.stringify({ content: "${Buffer.from(config).toString("base64")}" }));
 } else if (endpoint.endsWith("/pulls/2")) console.log(JSON.stringify(pr));
@@ -318,6 +321,7 @@ else process.exit(1);
 import { appendFileSync } from "node:fs";
 const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+if (!prompt.includes("Custom PR template") || prompt.includes("## 📋 Summary")) process.exit(1);
 appendFileSync(${JSON.stringify(inference)}, "one call\\n");
 console.log(JSON.stringify({ type: "tool_use", part: { tool: "read", state: { status: "completed", input: { path: "review.diff" } } } }));
 console.log(JSON.stringify({ type: "text", part: { text: JSON.stringify({ body: "Ready.",
@@ -382,6 +386,7 @@ console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
     }
     expect(readFileSync(inference, "utf8")).toBe("one call\n".repeat(4));
     expect(published.at(-3).body.startsWith(`<!-- staticfish:review:${nextBase}:${nextHead} -->\n`)).toBe(true);
+    expect(published.at(-3).body).toContain(`<!-- staticfish:run:3:2:${configBlob} -->`);
     expect(published.at(-3).body).toMatch(/## Machine Readable Verdict\n\n```json[\s\S]+```$/);
     const beforeIncomplete = JSON.parse(readFileSync(comments, "utf8")) as { body: string }[];
     writeFileSync(result, JSON.stringify({ incomplete: true, reason: "Usage limit reached." }));

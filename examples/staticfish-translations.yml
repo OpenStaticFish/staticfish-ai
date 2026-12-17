@@ -1,0 +1,29 @@
+name: StaticFish translations
+on:
+  workflow_dispatch:
+    inputs:
+      task:
+        type: choice
+        options: [i18n-missing, i18n-quality]
+        required: true
+      locale:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+
+jobs:
+  translate:
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+      id-token: write
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@main
+    with:
+      task: ${{ inputs.task }}
+      locale: ${{ inputs.locale }}
+      environment: staticfish
+      publish: ${{ inputs.publish }}

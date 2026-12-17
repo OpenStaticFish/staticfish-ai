@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { contextLimit, labelCatalog, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
+import { contextLimit, labelCatalog, localeId, modelId, policy, profiles, requestSchema, sha, tasks, textLimit } from "./contracts";
 import type { Request, Task } from "./contracts";
 import { GitHub, issueText, writePermissions } from "./github";
 import type { BlobEntry, Comment, Issue, PullRequest, Subject } from "./github";
@@ -170,7 +170,7 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
     .filter((comment) => authors.has(comment.user.login) && !privateKey.test(comment.body)
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
-    .map((comment) => comment.body.replace(/<!-- staticfish:review-[^\n]* -->/g, "").slice(0, 8000));
+    .map((comment) => comment.body.replace(/<!-- staticfish:(?:review-|run:)[^\n]* -->/g, "").slice(0, 8000));
   return { ...data, previous_reviews: previousReviews,
     labels: pr.labels?.map((label) => label.name),
     related_items: relatedIssues(api, pr.body ?? "") };
@@ -255,9 +255,26 @@ function auditContext(api: GitHub, event: Event, request: Request, tree: Map<str
       ({ number, title, type: pull_request ? "pull request" : "issue" })) };
 }
 
-function catalogContext(api: GitHub, request: Request, tree: Map<string, BlobEntry>): Request["data"] {
-  const pairs = Object.entries(request.config.catalogs ?? {});
+export function catalogPairs(config: Request["config"], locale: string): [string, string][] {
+  const pairs = Object.entries(config.catalogs ?? {});
   require(pairs.length > 0 && pairs.length <= 20, "Configure 1–20 target catalogs first");
+  if (!locale && !pairs.some(([target]) => target.includes("{locale}"))) return pairs;
+  require(localeId.safeParse(locale).success && config.locales?.includes(locale),
+    "Select a target locale from the configured locales");
+  const targets = new Set<string>();
+  return pairs.map(([pattern, source]) => {
+    require(pattern.includes("{locale}"), "All locale catalog targets must contain {locale}");
+    const target = checkedPath(pattern.replaceAll("{locale}", locale), true);
+    require(!targets.has(target), "Duplicate expanded catalog target");
+    targets.add(target);
+    return [target, source];
+  });
+}
+
+function catalogContext(api: GitHub, request: Request, tree: Map<string, BlobEntry>): Request["data"] {
+  const locale = process.env.CATALOG_LOCALE ?? "";
+  const pairs = catalogPairs(request.config, locale);
+  if (locale) request.locale = locale;
   const sources = new Set(pairs.map(([, source]) => source));
   const catalogs = Object.fromEntries(pairs.map(([target, source]) => {
     checkedPath(target, true);
@@ -313,6 +330,17 @@ function collect(api: GitHub, event: Event, request: Request, tree: Map<string, 
   }
 }
 
+export function promptPaths({ task, config }: Request, tree: Map<string, BlobEntry>) {
+  const fallback = task === "shadow" ? "review" : task;
+  const overlay = config.prompts?.[task] ?? config.prompts?.[fallback];
+  const override = config.prompt_overrides?.[task] ?? config.prompt_overrides?.[fallback];
+  // Explicit mappings (including append-only prompts) retain their original meaning.
+  if (overlay !== undefined || override !== undefined) return { overlay, override };
+  const path = `.github/staticfish/${task}.md`;
+  const shared = `.github/staticfish/${task.startsWith("i18n-") ? "i18n" : fallback}.md`;
+  return { overlay, override: tree.has(path) ? path : tree.has(shared) ? shared : undefined };
+}
+
 export function prepare(): void {
   const task = parse(tasks, env("TASK"), "Unknown task");
   const profile = parse(profiles, process.env.PROFILE || "custom", "Unknown model profile");
@@ -355,15 +383,13 @@ export function prepare(): void {
       return;
     }
     request.data = data;
-    const promptTask = task === "shadow" ? "review" : task;
-    const overlay = request.config.prompts?.[task] ?? request.config.prompts?.[promptTask];
+    const { overlay, override } = promptPaths(request, tree);
     if (overlay) {
       const entry = tree.get(checkedPath(overlay));
       require(entry, "Configured Markdown prompt does not exist");
       request.overlay = api.text(entry, 12_000);
       request.overlay_blob = entry.sha;
     }
-    const override = request.config.prompt_overrides?.[task] ?? request.config.prompt_overrides?.[promptTask];
     if (override) {
       const entry = tree.get(checkedPath(override));
       require(entry, "Configured Markdown prompt override does not exist");

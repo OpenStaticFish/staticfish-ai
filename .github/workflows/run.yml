@@ -16,6 +16,9 @@ on:
       config-path:
         type: string
         default: .github/staticfish-ai.json
+      locale:
+        description: Target locale for catalog paths containing {locale}
+        type: string
       runner:
         type: string
         default: ubuntu-24.04
@@ -101,6 +104,7 @@ jobs:
           PROFILE: ${{ inputs.profile }}
           CUSTOM_MODEL: ${{ inputs.model }}
           CONFIG_PATH: ${{ inputs.config-path }}
+          CATALOG_LOCALE: ${{ inputs.locale }}
           PR_NUMBER: ${{ inputs.pr-number }}
           HEAD_SHA: ${{ inputs.head-sha }}
           REVIEW_ALL_BASE_BRANCHES: ${{ inputs.review-all-base-branches }}
