@@ -16,6 +16,7 @@ Test generation and visual analysis are planned as optional integrations. Projec
 ## Documentation
 
 - [Quickstart](docs/quickstart.md) — run a proxy smoke test and preview a PR review.
+- [Caller examples](examples/) — copy only the workflows you need; all inherit the shared model.
 - [Configuration](docs/configuration.md) — tasks, provider profiles, repository policy, and prompts.
 - [GitHub App setup](docs/github-app.md) — bot identity, repository permissions, and rollout.
 - [Architecture](docs/architecture.md) — job boundaries, current limitations, and optional integrations.

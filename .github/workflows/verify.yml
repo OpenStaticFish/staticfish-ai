@@ -1,0 +1,51 @@
+name: Verify StaticFish review
+on:
+  workflow_call:
+    inputs:
+      bot-id:
+        description: Numeric user ID of the publishing App bot
+        type: number
+        required: true
+      review-workflow:
+        type: string
+        default: .github/workflows/staticfish-review.yml
+      config-path:
+        type: string
+        default: .github/staticfish-ai.json
+      pr-number:
+        type: number
+      base-sha:
+        type: string
+      head-sha:
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  statuses: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@main
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@main
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
+      - run: bun --no-env-file scripts/verify.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOT_ID: ${{ inputs.bot-id }}
+          REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || inputs.base-sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || inputs.head-sha }}

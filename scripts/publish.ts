@@ -86,7 +86,8 @@ function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kin
   const path = `/issues/${number}/comments`;
   const comments = api.list<Comment>(`${path}?per_page=100`);
   const report = plan.kind === "review"
-    ? `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body;
+    ? `<!-- staticfish:run:${request.run_id}:${number}:${request.config_blob} -->\n`
+      + `Reviewed \`${request.head}\` against \`${request.base}\`.\n\n${plan.body}` : plan.body;
   const body = marker + report;
   // An incomplete attempt must never overwrite a previously published report:
   // its unresolved findings may be the only surviving copy.
