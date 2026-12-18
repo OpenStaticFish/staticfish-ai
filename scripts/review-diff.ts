@@ -13,7 +13,8 @@ export function sensitivePath(path: string): boolean {
 export function safeDiff(diff: string): boolean {
   return diff.split(/(?=^diff --git )/m).every((section) => {
     // Reject quoted and ambiguous path headers. Check both sides of a rename.
-    const paths = /^diff --git a\/([A-Za-z0-9_@./-]+) b\/([A-Za-z0-9_@./-]+)\r?\n/.exec(section);
+    // Route groups and dynamic segments such as (dashboard)/[id] are literal Git paths.
+    const paths = /^diff --git a\/([A-Za-z0-9_@./()\[\]-]+) b\/([A-Za-z0-9_@./()\[\]-]+)\r?\n/.exec(section);
     return paths && !sensitivePath(paths[1]!) && !sensitivePath(paths[2]!)
       && (/^@@ /m.test(section) || (/^Binary files .* differ$/m.test(section)
         && /\.(png|ico|jpe?g|webp|gif|avif)$/i.test(paths[2]!)))
