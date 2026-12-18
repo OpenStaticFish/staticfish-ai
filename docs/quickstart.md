@@ -6,7 +6,7 @@ Start in a test repository. You can exercise inference before installing a GitHu
 
 1. Configure a protected `staticfish` [environment](configuration.md#network-access) on the default branch with proxy and [publishing credentials](github-app.md). For a private proxy, add `tailscale: true` and the authorized tag to each model caller.
 2. Copy the desired [examples](../examples) into `.github/workflows/`. Review includes manual smoke, evidence, shadow and review. Conversations handles triage and slash commands. Automatic reviews and conversations **publish**; use `publish: false` during rollout. Translations default to preview.
-3. Omit `profile` and `model` to inherit the central model. Add `.github/staticfish/review.md` only for a complete custom template. Configure [locale patterns](configuration.md#one-policy-for-multiple-locales) or [merge verification](configuration.md#verify-a-merge-gate) as needed.
+3. Omit `model` to inherit the central model with any profile. Add `.github/staticfish/review.md` only for a complete custom template. Configure [locale patterns](configuration.md#one-policy-for-multiple-locales) or [merge verification](configuration.md#verify-a-merge-gate) as needed.
 
 ## Pilot in this repository
 

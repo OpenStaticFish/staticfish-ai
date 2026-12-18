@@ -10,16 +10,18 @@ export function sensitivePath(path: string): boolean {
     || /\.(?:vault|tfvars|tfstate|tfplan|pem|key|p12|pfx|kdbx|sqlite3?|db|jar|zip|tgz|gz)(?:\.|$)|-evidence\.json$/.test(parts.at(-1)!);
 }
 
-export function safeDiff(diff: string): boolean {
-  return diff.split(/(?=^diff --git )/m).every((section) => {
-    // Reject quoted and ambiguous path headers. Check both sides of a rename.
-    // Route groups and dynamic segments such as (dashboard)/[id] are literal Git paths.
-    const paths = /^diff --git a\/([A-Za-z0-9_@./()\[\]-]+) b\/([A-Za-z0-9_@./()\[\]-]+)\r?\n/.exec(section);
-    return paths && !sensitivePath(paths[1]!) && !sensitivePath(paths[2]!)
-      && (/^@@ /m.test(section) || (/^Binary files .* differ$/m.test(section)
-        && /\.(png|ico|jpe?g|webp|gif|avif)$/i.test(paths[2]!)))
-      && !privateKey.test(section) && !section.includes("\0");
-  });
+// Git's -z format supplies literal paths. --no-renames checks both endpoints independently.
+export function blockedPatch(stats: string, diff: string): string | undefined {
+  if (!diff || !stats) return "The merge-base diff is empty.";
+  if (privateKey.test(diff)) return "The patch contains private key material.";
+  if (diff.includes("\0")) return "The patch contains binary data.";
+  for (const row of stats.split("\0")) {
+    if (!row) continue;
+    const fields = /^(\d+|-)\t(?:\d+|-)\t(.+)$/.exec(row);
+    if (!fields || sensitivePath(fields[2]!)) return "The patch contains a protected or invalid path.";
+    if (fields[1] === "-" && !/\.(png|ico|jpe?g|webp|gif|avif)$/i.test(fields[2]!))
+      return "The patch contains an unsupported binary file.";
+  }
 }
 
 export function snapshot(): void {
@@ -50,8 +52,11 @@ export function snapshot(): void {
   require(/^[0-9a-f]{40}$/.test(mergeBase), "Pinned PR has multiple merge bases; cannot verify the diff");
   const diff = git(["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--find-renames", mergeBase, head, "--"],
     "Could not compute pinned diff").toString();
-  if (!diff || !safeDiff(diff)) {
-    console.log("No complete safe diff; review will be marked incomplete");
+  const stats = git(["diff", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv", mergeBase, head, "--"],
+    "Could not list changes").toString();
+  const blocked = blockedPatch(stats, diff);
+  if (blocked) {
+    appendFileSync(env("GITHUB_ENV"), `REVIEW_BLOCKED=${blocked}\n`);
     return;
   }
   const project = mkdtempSync(join(env("RUNNER_TEMP"), "staticfish-source-"));
@@ -63,7 +68,7 @@ export function snapshot(): void {
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, content, { flag: "wx", mode: 0o400 });
   }
-  write("changes.txt", git(["diff", "--numstat", "--find-renames", mergeBase, head, "--"], "Could not list changes"));
+  write("changes.txt", stats.replaceAll("\0", "\n"));
   write("review.diff", diff);
   const history = git(["log", "--format=%H %P %s", `${base}..${head}`], "Could not read pinned history").toString();
   if (!privateKey.test(history)) write("history.txt", history);

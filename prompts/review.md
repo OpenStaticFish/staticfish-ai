@@ -6,7 +6,7 @@ Evaluate correctness, error handling, resource ownership, concurrency, interface
 
 ## Markdown review
 
-Use the Markdown below inside `body`. Keep the headings and labels as written and in order. Replace the placeholders with review content and omit the enclosing fence.
+Write the review in Markdown using the headings below. Replace the placeholders with review content and omit the enclosing fence.
 
 ```markdown
 ## 📋 Summary

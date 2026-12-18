@@ -7,13 +7,13 @@ import { catalogBatches } from "../scripts/catalog-batches";
 import type { Request } from "../scripts/contracts";
 import { parsePages } from "../scripts/github";
 import { promptFor } from "../scripts/infer";
-import { safeDiff } from "../scripts/review-diff";
+import { blockedPatch } from "../scripts/review-diff";
 import { byteCount, checkedPath, digest, loadJson } from "../scripts/runtime";
 import { changedCatalog, triageLabels, validate } from "../scripts/validate";
 
 const head = "a".repeat(40);
 const baseRequest: Request = {
-  task: "smoke", profile: "zigcraft", custom_model: "", repo: "test/staticfish", default: "main",
+  task: "smoke", profile: "zigcraft", custom_model: "fixture-model", repo: "test/staticfish", default: "main",
   revision: head, shared_sha: head, run_id: "1", config: {}, config_blob: null, data: {},
 };
 const cli = join(import.meta.dir, "../scripts/staticfish.ts");
@@ -37,7 +37,8 @@ test("prompt override replaces the task template but preserves the response cont
   expect(custom).not.toContain("SOLID Principles Score");
   expect(custom).toContain("Review semantic compatibility.");
   expect(custom).toContain("Consider existing extensions.");
-  expect(custom).toContain("`reviewed_sha` (exact input head)");
+  expect(custom).not.toContain("STATICFISH_VERDICT");
+  expect(promptFor({ ...review, config: { review_gate: 80 } })).toContain("STATICFISH_VERDICT");
   expect(custom).toContain("Untrusted input data (JSON)");
   expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
 });
@@ -85,9 +86,14 @@ if (endpoint === "repos/${baseRequest.repo}/git/trees/${head}?recursive=1") {
     expect(request()).toMatchObject({ profile: "custom", custom_model: "repo-model", config_blob: blob });
     expect(prepare("custom", "workflow-model").stderr.toString()).toBe("");
     expect(request()).toMatchObject({ profile: "custom", custom_model: "workflow-model", config_blob: null });
-    expect(prepare("zigcraft", "").stderr.toString()).toBe("");
-    expect(request()).toMatchObject({ profile: "zigcraft", custom_model: "", config_blob: null });
-    expect(prepare("zigcraft", "workflow-model").stderr.toString()).toContain("Invalid model for the selected profile");
+    for (const profile of ["chattybox-review", "chattybox-default", "zigcraft"]) {
+      expect(prepare(profile, "", "", "shared-model").exitCode).toBe(0);
+      expect(request()).toMatchObject({ profile, custom_model: "shared-model" });
+      expect(prepare(profile, "", "repo-model", "shared-model").exitCode).toBe(0);
+      expect(request().custom_model).toBe("repo-model");
+      expect(prepare(profile, "workflow-model").exitCode).toBe(0);
+      expect(request().custom_model).toBe("workflow-model");
+    }
     expect(prepare("", "", "", "").stderr.toString()).toContain("Set model in the shared repository config");
     expect(prepare("", "", "invalid model").stderr.toString()).toContain("Invalid repository config");
     expect(prepare("", "", "", "invalid model").stderr.toString()).toContain("Invalid shared repository config");
@@ -125,7 +131,7 @@ else {
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
-      TASK: "triage", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+      TASK: "triage", CUSTOM_MODEL: "fixture-model", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
       GITHUB_EVENT_NAME: "issues", GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, SHARED_SHA: head };
     const prepared = Bun.spawnSync([process.execPath, "--no-env-file", cli, "prepare"], { env, stderr: "pipe" });
     expect(prepared.stderr.toString()).toBe("");
@@ -175,11 +181,11 @@ test("a severity-based gate uses only the configured confidence and finding cuto
 });
 
 test.each([
-  ["valid", ""], ["fenced", ""], ["missing", "No completed read"],
-  ["incomplete", "insufficient evidence"], ["invalid", "single valid JSON"],
-  ["stale", "No final review text"], ["wrong-head", "different commit"],
-  ["truncated", "did not finish normally"], ["error", "session error"],
-  ["schema", "required verdict format"], ["multiple", "Multiple review answers"],
+  ["valid", ""], ["advisory", ""], ["partial", "Could not assess the migration"],
+  ["missing", "Missing or ambiguous"], ["invalid", "Invalid final verdict"],
+  ["wrong-head", "different commit"], ["truncated", "Invalid final verdict"],
+  ["error", "exited unsuccessfully"], ["multiple", "Missing or ambiguous"],
+  ["unsafe", "unsafe response"], ["coverage", "Missing verdict coverage"],
 ])("one selective session for large PRs (%s)", (scenario, reason) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-large-review-"));
   try {
@@ -195,6 +201,7 @@ test.each([
     const event = join(directory, "event.json");
     writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: pr }));
     writeFileSync(join(directory, "review.diff"), diff);
+    writeFileSync(join(directory, "changes.txt"), files.map(name => `1000\t0\t${name}`).join("\n"));
     writeFileSync(join(directory, "gh"), `#!/bin/sh
 case "$2" in
   */git/trees/*) printf '{"tree":[]}\\n' ;;
@@ -208,27 +215,28 @@ esac
 const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
 const config = await Bun.file(process.env.XDG_CONFIG_HOME + "/opencode/opencode.json").json();
-if (data.diff || !(await Bun.file("review.diff").text()).includes("a/third") || process.env.GH_TOKEN || config.mcp
+if (!prompt.includes("diff --git a/first") || !prompt.includes("Patch excerpt only") || prompt.includes("a/third")
+  || !prompt.includes("1000\\t0\\tthird")
+  || process.argv.includes("--format") || !(await Bun.file("review.diff").text()).includes("a/third") || process.env.GH_TOKEN || config.mcp
   || config.permissions.filter(p => p.effect === "allow").map(p => p.action).join() !== "read,glob,grep") process.exit(1);
 await Bun.write("${directory}/calls", (await Bun.file("${directory}/calls").text().catch(() => "")) + "x");
 const scenario = ${JSON.stringify(scenario)};
-const read = { type: "tool_use", part: { tool: "read", state: { status: "completed", input: { path: "review.diff" } } } };
-if (scenario !== "missing") console.log(JSON.stringify(read));
-let text = JSON.stringify({ body: "Needs a fix.", reviewed_sha: scenario === "wrong-head" ? "${base}" : "${head}",
+if (scenario === "error") { console.error("private-diagnostic"); process.exit(1); }
+if (scenario === "unsafe") console.log("fixture-proxy-key");
+if (scenario === "partial") console.log("Could not assess the migration; missing source.");
+else console.log("Needs a fix. Screenshots are missing.");
+if (scenario === "advisory" || scenario === "missing") process.exit(0);
+let text = JSON.stringify({ complete: scenario === "coverage" ? undefined : scenario !== "partial",
+  reviewed_sha: scenario === "wrong-head" ? "${base}" : data.head,
   recommendation: "MERGE WITH FIXES", confidence: 85, critical: 0, high: 0, medium: 1 });
-if (scenario === "fenced") text = "\`\`\`json\\n" + text + "\\n\`\`\`";
-if (scenario === "incomplete") text = '{"incomplete":true}';
 if (scenario === "invalid") text = "private-diagnostic" + text;
-if (scenario === "schema") text = '{"body":"private-diagnostic"}';
-if (scenario === "error") console.log(JSON.stringify({ type: "error", message: "private-diagnostic" }));
-if (scenario === "multiple") console.log(JSON.stringify({ type: "text", part: { text: "private-diagnostic" } }));
-console.log(JSON.stringify({ type: "text", part: { text } }));
-if (scenario === "stale") console.log(JSON.stringify(read));
-console.log(JSON.stringify({ type: "step_finish", part: { reason: scenario === "truncated" ? "length" : "stop" } }));
+if (scenario === "truncated") text = text.slice(0,-2);
+if (scenario === "multiple") console.log("STATICFISH_VERDICT " + text);
+console.log("STATICFISH_VERDICT " + text);
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
-      TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+      TASK: "review", CUSTOM_MODEL: "fixture-model", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
       GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, SHARED_SHA: head,
       GITHUB_STEP_SUMMARY: join(directory, "summary"), PROXY_BASE_URL: "https://test.invalid/v1",
       REVIEW_SOURCE: directory, PROXY_KEY: "fixture-proxy-key", GH_TOKEN: "fixture-github-token" };
@@ -239,6 +247,10 @@ console.log(JSON.stringify({ type: "step_finish", part: { reason: scenario === "
     const work = join(directory, "staticfish");
     const request = JSON.parse(readFileSync(join(work, "request.json"), "utf8"));
     expect(request.data.diff).toBeUndefined();
+    if (scenario !== "advisory") {
+      request.config.review_gate = 80;
+      writeFileSync(join(work, "request.json"), JSON.stringify(request));
+    }
     const inferred = Bun.spawnSync([...command, "infer"], { env, stderr: "pipe" });
     const progress = inferred.stdout.toString();
     expect(progress).toContain("Reviewing pinned PR");
@@ -248,16 +260,19 @@ console.log(JSON.stringify({ type: "step_finish", part: { reason: scenario === "
     expect(progress).not.toContain("fixture-proxy-key");
     if (reason) {
       expect(inferred.exitCode).toBe(0);
-      expect(inferred.stderr.toString()).toContain("review is incomplete");
+      if (scenario !== "partial") expect(inferred.stderr.toString()).toContain("review is incomplete");
       const result = readFileSync(join(work, "result.json"), "utf8");
       expect(JSON.parse(result)).toMatchObject({ incomplete: true, reason: expect.stringContaining(reason) });
+      expect(validate(request, JSON.parse(result))).toMatchObject({ passes: false, body: expect.stringContaining(reason) });
       expect(result + inferred.stderr.toString() + progress + readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"))
         .not.toContain("private-diagnostic");
     } else {
       expect(inferred.stderr.toString()).toBe("");
       expect(inferred.exitCode).toBe(0);
-      expect(JSON.parse(readFileSync(join(work, "result.json"), "utf8")))
-        .toMatchObject({ body: "Needs a fix.", reviewed_sha: head, recommendation: "MERGE WITH FIXES", medium: 1 });
+      const result = JSON.parse(readFileSync(join(work, "result.json"), "utf8"));
+      expect(result.body).toBe("Needs a fix. Screenshots are missing.");
+      if (scenario === "advisory") expect(result).toEqual({ body: result.body });
+      else expect(result).toMatchObject({ reviewed_sha: head, recommendation: "MERGE WITH FIXES", medium: 1 });
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
@@ -280,6 +295,7 @@ test.each(["pull_request_target", "workflow_dispatch"])("publishing a review aft
     const output = join(directory, "outputs");
     const writes = join(directory, "writes.jsonl");
     const inference = join(directory, "inference");
+    writeFileSync(join(directory, "review.diff"), "diff --git a/doc b/doc\n@@ -1 +1 @@\n-old\n+new\n");
     const result = join(directory, "staticfish", "result.json");
     const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
     const pr = { number: 2, title: "Doc change", body: "", state: "open", draft: false, user: { login: "maintainer", type: "User" },
@@ -323,10 +339,10 @@ const prompt = await Bun.stdin.text();
 const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
 if (!prompt.includes("Custom PR template") || prompt.includes("## 📋 Summary")) process.exit(1);
 appendFileSync(${JSON.stringify(inference)}, "one call\\n");
-console.log(JSON.stringify({ type: "tool_use", part: { tool: "read", state: { status: "completed", input: { path: "review.diff" } } } }));
-console.log(JSON.stringify({ type: "text", part: { text: JSON.stringify({ body: "Ready.",
-  reviewed_sha: data.head, recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }) } }));
-console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
+if (!prompt.includes("diff --git a/doc b/doc") || !prompt.includes("STATICFISH_VERDICT")) process.exit(1);
+console.log("Ready.");
+console.log("STATICFISH_VERDICT " + JSON.stringify({ complete: true, reviewed_sha: data.head,
+  recommendation: "MERGE", confidence: 90, critical: 0, high: 0, medium: 0 }));
 `, { mode: 0o700 });
 
     function start(target: typeof pr, runs: ReturnType<typeof runFor>[], runId: string) {
@@ -339,7 +355,7 @@ console.log(JSON.stringify({ type: "step_finish", part: { reason: "stop" } }));
           env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
             GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: runId, GITHUB_OUTPUT: output, GITHUB_EVENT_PATH: event,
             GITHUB_EVENT_NAME: eventName, GITHUB_REF: "refs/heads/main", GITHUB_SHA: target.base.sha, SHARED_SHA: head,
-            TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: configPath, PR_NUMBER: "2", HEAD_SHA: target.head.sha,
+            TASK: "review", CUSTOM_MODEL: "fixture-model", CONFIG_PATH: configPath, PR_NUMBER: "2", HEAD_SHA: target.head.sha,
             REVIEW_SOURCE: directory, APP_ID: "123", APP_BOT: "staticfish-ai[bot]", GITHUB_STEP_SUMMARY: join(directory, "summary"),
             PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key", ...extraEnv },
         });
@@ -467,7 +483,7 @@ process.exit(result.exitCode);
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_ENV: join(directory, "environment"),
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
-      TASK: "review", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
+      TASK: "review", CUSTOM_MODEL: "fixture-model", CONFIG_PATH: ".github/staticfish-ai.json", GITHUB_EVENT_PATH: event,
       GITHUB_EVENT_NAME: "pull_request_target", GITHUB_REF: "refs/heads/main", GITHUB_SHA: base, SHARED_SHA: head,
       GH_TOKEN: "fixture-github-token" };
     for (const step of ["prepare", "snapshot"]) {
@@ -593,7 +609,7 @@ console.log(JSON.stringify({ body: "Translated.", catalogs: { [path]: updated } 
 `, { mode: 0o700 });
       const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
         GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
-        TASK: mode, PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json",
+        TASK: mode, CUSTOM_MODEL: "fixture-model", CONFIG_PATH: ".github/staticfish-ai.json",
         GITHUB_EVENT_PATH: join(directory, "event.json"), GITHUB_EVENT_NAME: "workflow_dispatch",
         GITHUB_REF: "refs/heads/main", GITHUB_SHA: head, SHARED_SHA: head,
         GITHUB_STEP_SUMMARY: join(directory, "summary"), PROXY_BASE_URL: "https://test.invalid/v1",
@@ -702,7 +718,7 @@ test("smoke invokes OpenCode with the pinned profile, isolated config, and no Gi
     writeFileSync(join(directory, "opencode"), `#!/bin/sh
 test -n "$PROXY_KEY" && test -z "$GH_TOKEN" && test -z "$APP_PRIVATE_KEY" || exit 1
 test -f "$XDG_CONFIG_HOME/opencode/opencode.json" || exit 1
-test "$4" = --model && test "$5" = zigcraft/gpt-6.2-sol || exit 1
+test "$4" = --model && test "$5" = zigcraft/fixture-model || exit 1
 read -r prompt
 test "$prompt" = 'Reply with exactly STATICFISH_PROXY_OK' || exit 1
 printf 'STATICFISH_PROXY_OK\\n'
@@ -716,7 +732,7 @@ printf 'STATICFISH_PROXY_OK\\n'
     });
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
-    expect(readFileSync(summary, "utf8")).toContain("zigcraft/gpt-6.2-sol");
+    expect(readFileSync(summary, "utf8")).toContain("zigcraft/fixture-model");
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -784,7 +800,7 @@ esac
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: output,
       GITHUB_STEP_SUMMARY: join(directory, "summary"),
-      TASK: automatic ? "review" : "evidence", PROFILE: "zigcraft", CONFIG_PATH: ".github/staticfish-ai.json",
+      TASK: automatic ? "review" : "evidence", CUSTOM_MODEL: "fixture-model", CONFIG_PATH: ".github/staticfish-ai.json",
       GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: event, GITHUB_REF: "refs/heads/main",
       GITHUB_SHA: head, SHARED_SHA: head, PR_NUMBER: "2", HEAD_SHA: head };
     const command = [process.execPath, "--no-env-file", cli, "prepare"];
@@ -856,26 +872,17 @@ test("catalog triage filters out unknown labels, preserves populated families, a
   expect(validate(request, { body: "", labels: ["wontfix"] })).toEqual({ kind: "skip" });
 });
 
-test("route groups and dynamic segments do not invalidate an entire review", () => {
+test("literal Git paths accept routes, spaces and Unicode but protect both sides of renames", () => {
   const route = "apps/app/src/app/(dashboard)/chatbot/[id]/page.tsx";
-  const patch = (from: string, to: string) => `diff --git a/${from} b/${to}\n@@ -1 +1 @@\n-old\n+new\n`;
-  expect(safeDiff(patch("README.md", "README.md") + patch(route, route))).toBe(true);
-  expect(safeDiff(patch("app/(group)/.env", route))).toBe(false);
-  expect(safeDiff(patch(route, "app/[id]/secrets/data.ts"))).toBe(false);
-  expect(safeDiff(patch(route, "ambiguous b/path.ts"))).toBe(false);
-});
-
-test("review excludes sensitive renames, private keys and ambiguous binaries but keeps image metadata", () => {
-  const normal = "diff --git a/file.yml b/file.yml\n@@ -1 +1 @@\n-old\n+new\n";
-  const diff = normal
-    + "diff --git a/.env b/demo.txt\n@@ -1 +1 @@\n-old\n+new\n"
-    + "diff --git a/id.txt b/id.txt\n@@ -0,0 +1 @@\n+-----BEGIN PRIVATE KEY-----\n"
-    + "diff --git a/image.png b/image.png\nBinary files differ\n";
-  expect(safeDiff(normal)).toBe(true);
-  for (const section of diff.slice(normal.length).split(/(?=^diff --git )/m)) expect(safeDiff(section)).toBe(false);
-  const image = "diff --git a/a.ico b/a.ico\nindex 1234567..1234568\nBinary files a/a.ico and b/a.ico differ\n";
-  expect(safeDiff(image)).toBe(true);
-  expect(safeDiff(image.replaceAll(".ico", ".exe"))).toBe(false);
+  const stats = `1\t0\t${route}\0`;
+  const diff = `diff --git a/${route} b/${route}\n@@ -1 +1 @@\n-old\n+new\n`;
+  expect(blockedPatch(stats + "1\t0\t日本語 b/path.ts\0", diff)).toBeUndefined();
+  expect(blockedPatch("0\t1\tapp/(group)/.env\0" + stats, diff)).toContain("protected");
+  expect(blockedPatch(stats + "1\t0\tapp/[id]/secrets/data.ts\0", diff)).toContain("protected");
+  expect(blockedPatch(stats + "1\t0\tapp/a\n.env\0", diff)).toContain("invalid");
+  expect(blockedPatch(stats, diff + "+-----BEGIN PRIVATE KEY-----")).toContain("private key");
+  expect(blockedPatch("-\t-\ta.ico\0", diff)).toBeUndefined();
+  expect(blockedPatch("-\t-\ta.exe\0", diff)).toContain("binary");
 });
 
 test("triage adds only available labels against the live issue and rejects changed issue text", () => {
