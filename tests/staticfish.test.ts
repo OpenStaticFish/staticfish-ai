@@ -856,6 +856,15 @@ test("catalog triage filters out unknown labels, preserves populated families, a
   expect(validate(request, { body: "", labels: ["wontfix"] })).toEqual({ kind: "skip" });
 });
 
+test("route groups and dynamic segments do not invalidate an entire review", () => {
+  const route = "apps/app/src/app/(dashboard)/chatbot/[id]/page.tsx";
+  const patch = (from: string, to: string) => `diff --git a/${from} b/${to}\n@@ -1 +1 @@\n-old\n+new\n`;
+  expect(safeDiff(patch("README.md", "README.md") + patch(route, route))).toBe(true);
+  expect(safeDiff(patch("app/(group)/.env", route))).toBe(false);
+  expect(safeDiff(patch(route, "app/[id]/secrets/data.ts"))).toBe(false);
+  expect(safeDiff(patch(route, "ambiguous b/path.ts"))).toBe(false);
+});
+
 test("review excludes sensitive renames, private keys and ambiguous binaries but keeps image metadata", () => {
   const normal = "diff --git a/file.yml b/file.yml\n@@ -1 +1 @@\n-old\n+new\n";
   const diff = normal
