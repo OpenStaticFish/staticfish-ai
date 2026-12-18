@@ -99,6 +99,7 @@ export type Request = z.infer<typeof requestSchema>;
 
 export const answerSchemas = {
   skip: z.strictObject({ skip: z.literal(true) }),
+  incomplete: z.strictObject({ incomplete: z.literal(true), reason: z.string() }),
   review: z.strictObject({
     body: z.string(),
     reviewed_sha: sha,

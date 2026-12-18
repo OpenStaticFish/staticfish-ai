@@ -76,12 +76,9 @@ export function passesGate(gate: Policy["review_gate"], review: ReturnType<typeo
 }
 
 function validateReview(request: Request, result: unknown): Plan {
-  if (result !== null && typeof result === "object" && !Array.isArray(result)
-    && Object.keys(result).every((key) => ["incomplete", "reason"].includes(key))
-    && (result as { incomplete?: unknown }).incomplete === true
-    && typeof (result as { reason?: unknown }).reason === "string") {
-    const item = result as { reason: string };
-    const reason = display(item.reason, 1000);
+  const incomplete = answerSchemas.incomplete.safeParse(result);
+  if (incomplete.success) {
+    const reason = display(incomplete.data.reason, textLimit, request.config.safe_markdown);
     let body = `## Incomplete review\n\n${reason}\n\nNo approval was produced. Do not merge based on this review.`;
     if (request.config.review_verdict_json) body += `\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify({
       reviewed_sha: request.head,
@@ -92,11 +89,17 @@ function validateReview(request: Request, result: unknown): Plan {
     }, null, 2)}\n\`\`\``;
     return { kind: "review", body, gate: request.config.review_gate != null, passes: false, incomplete: true };
   }
-  const review = parse(answerSchemas.review, result, "Invalid review verdict");
-  const { body, reviewed_sha, recommendation, confidence, critical, high, medium } = review;
-  require(reviewed_sha === request.head, "Review response does not match the pinned head");
   const gate = request.config.review_gate;
-  const findingsPass = passesGate(gate, review);
+  const advisory = answerSchemas.comment.safeParse(result);
+  let review: ReturnType<typeof answerSchemas.review.parse> | undefined;
+  let body: string;
+  if (gate == null && !request.config.review_verdict_json && advisory.success) {
+    body = advisory.data.body;
+  } else {
+    review = parse(answerSchemas.review, result, "Invalid review verdict");
+    require(review.reviewed_sha === request.head, "Review response does not match the pinned head");
+    body = review.body;
+  }
   let markdown = display(body, textLimit, request.config.safe_markdown);
   const required = request.config.review_required_workflows ?? [];
   const ciPasses = required.every((path) => request.review_ci?.[path] === "success");
@@ -105,8 +108,10 @@ function validateReview(request: Request, result: unknown): Plan {
     markdown = `${markdown.trimEnd()}\n\n## Required CI for this head and base\n\n${checks.join("\n")}`
       + (ciPasses ? "" : "\n\nRequired CI has not passed. Do not merge.");
   }
+  if (!review) return { kind: "review", body: markdown, gate: false, passes: false };
   if (request.config.review_verdict_json) {
-    require(!/```|~~~|reviewed_sha/i.test(body), "Put the verdict fields outside the Markdown body; use no fences");
+    const { reviewed_sha, recommendation, confidence, critical, high, medium } = review;
+    require(!/^## Machine Readable Verdict/im.test(body), "Duplicate verdict heading");
     const verdict = {
       reviewed_sha,
       critical_issues: critical,
@@ -117,7 +122,7 @@ function validateReview(request: Request, result: unknown): Plan {
     };
     markdown = `${markdown.trimEnd()}\n\n## Machine Readable Verdict\n\n\`\`\`json\n${JSON.stringify(verdict, null, 2)}\n\`\`\``;
   }
-  return { kind: "review", body: markdown, gate: gate != null, passes: findingsPass && ciPasses };
+  return { kind: "review", body: markdown, gate: gate != null, passes: passesGate(gate, review) && ciPasses };
 }
 
 export function triageLabels(catalog: Record<string, Record<string, string>>, proposed: string[], existing: string[]): string[] {

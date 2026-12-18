@@ -168,6 +168,7 @@ function reviewContext(api: GitHub, request: Request, pr: PullRequest): Request[
   }
   const previousReviews = comments
     .filter((comment) => authors.has(comment.user.login) && !privateKey.test(comment.body)
+      && !comment.body.includes("\n## Incomplete review\n")
       && (comment.body.includes("<!-- staticfish:review:") || /review/i.test(comment.body)))
     .slice(-2)
     .map((comment) => comment.body.replace(/<!-- staticfish:(?:review-|run:)[^\n]* -->/g, "").slice(0, 8000));
@@ -345,7 +346,7 @@ export function prepare(): void {
   const task = parse(tasks, env("TASK"), "Unknown task");
   const profile = parse(profiles, process.env.PROFILE || "custom", "Unknown model profile");
   const workflowModel = process.env.CUSTOM_MODEL ?? "";
-  require(!workflowModel || (profile === "custom" && modelId.safeParse(workflowModel).success),
+  require(!workflowModel || modelId.safeParse(workflowModel).success,
     "Invalid model for the selected profile");
   require(events[task].includes(env("GITHUB_EVENT_NAME")), "Task is not supported for this event");
   const event = loadJson(readFileSync(env("GITHUB_EVENT_PATH"), "utf8")) as Event;
@@ -353,24 +354,21 @@ export function prepare(): void {
   const baseBranch = event.repository.default_branch;
   require(env("GITHUB_REF") === `refs/heads/${baseBranch}`, "Run from the repository's trusted default branch");
   const revision = parse(sha, env("GITHUB_SHA"), "Invalid source revision");
-  const needsRepositoryModel = profile === "custom" && !workflowModel;
-  const tree = task !== "smoke" || needsRepositoryModel ? api.files(revision) : undefined;
+  const tree = task !== "smoke" || !workflowModel ? api.files(revision) : undefined;
   const configEntry = tree?.get(checkedPath(env("CONFIG_PATH")));
   const config = configEntry
     ? parse(policy, loadJson(api.text(configEntry)), "Invalid repository config")
     : {};
-  let sharedModel = "";
-  if (needsRepositoryModel && !config.model) {
+  let model = workflowModel || config.model;
+  if (!model) {
     const shared = new GitHub(env("SHARED_REPOSITORY"));
     const entry = shared.get<BlobEntry>("/contents/.github/staticfish-ai.json");
     const sharedConfig = parse(policy, loadJson(shared.text(entry)), "Invalid shared repository config");
-    sharedModel = sharedConfig.model ?? "";
+    model = sharedConfig.model;
   }
-  const customModel = workflowModel || (needsRepositoryModel ? config.model ?? sharedModel : "");
-  require(profile !== "custom" || customModel,
-    "Set model in the shared repository config, caller config, or workflow inputs, or select a built-in profile");
+  require(model, "Set model in the shared repository config, caller config, or workflow inputs");
   const request: Request = {
-    task, profile, custom_model: customModel, repo: api.repo, default: baseBranch, revision,
+    task, profile, custom_model: model, repo: api.repo, default: baseBranch, revision,
     shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},
   };
   if (tree && task !== "smoke") {

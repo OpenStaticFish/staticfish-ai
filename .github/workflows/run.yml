@@ -11,7 +11,7 @@ on:
         description: chattybox-review, chattybox-default, zigcraft, or custom (default)
         type: string
       model:
-        description: Model ID for the custom profile; overrides the repository config
+        description: Optional model ID; overrides the caller and shared defaults for any profile
         type: string
       config-path:
         type: string

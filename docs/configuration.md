@@ -16,18 +16,18 @@
 
 Pass `task` on each call. `publish` defaults to `false`. `runner` defaults to `ubuntu-24.04`; it changes the inference runner only. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. For review and evidence, set `review-all-base-branches: true` to accept same-repository PRs targeting other branches. Use each task once per caller workflow run so artifact names are distinct.
 
-## Provider profiles
+## Model and provider settings
 
-| `profile` | Provider/model | Settings |
+Change `model` in [the shared configuration](../.github/staticfish-ai.json) to switch every current caller, including callers with named profiles. The workflow reads it from StaticFish AI's default branch at run time. A caller can override it with `model` in its repository config or the workflow input. Precedence: **workflow input → caller config → shared config**. The model must be available on the caller's proxy.
+
+Profiles only select connection and request settings. Callers pinned to older workflows must update their reference to inherit this behavior.
+
+| `profile` | Provider | Settings |
 | --- | --- | --- |
-| `chattybox-review` | `cliproxyapi/gpt-6.1-sol` | Medium reasoning, priority service tier |
-| `chattybox-default` | `cliproxyapi/gpt-6.1-terra` | Proxy defaults |
-| `zigcraft` | `zigcraft/gpt-6.2-sol` | Medium reasoning, `store: false` |
-| `custom` (default) | `proxy/<model>` | Proxy defaults; uses the shared repository's model unless overridden |
-
-By default, all callers use the `model` in the shared StaticFish AI repository's `.github/staticfish-ai.json` on its default branch. It is read at run time, even when the reusable workflow is pinned to a commit, so changing it centrally affects subsequent runs. Callers must first update their workflow pin to a revision that supports this behavior.
-
-To override the shared default, set `model` in the caller repository's `.github/staticfish-ai.json` on its default branch, or pass the workflow `model` input. Precedence is workflow input, caller config, then shared config. An explicit built-in `profile` uses its own model and cannot be combined with a workflow `model` input. Your proxy must expose the selected model. `smoke` supports the same selection, while `evidence` validates the selection without using it. Each run records the selected model in its prepared request.
+| `chattybox-review` | `cliproxyapi` | Medium reasoning, priority service tier |
+| `chattybox-default` | `cliproxyapi` | Proxy defaults |
+| `zigcraft` | `zigcraft` | Medium reasoning, `store: false` |
+| `custom` (default) | `proxy` | Proxy defaults |
 
 ### Network access
 
@@ -85,7 +85,7 @@ All fields below are optional.
 - `audit_paths` rotate weekly. An optional caller dispatch input named `audit_path` can select one of those paths. Create `audit_label` in advance if configured.
 - `catalogs` maps target JSON files to their source-of-truth JSON files. The pinned files are split into deterministic key-path batches for inference, then every batch is validated and merged against the originals before publication. Each file is limited to 6 MB, the combined catalog artifact to 20 MB, and each individual key/value must fit a 60 KB batch. A failed batch prevents publication. The validator checks supplied key paths, compatible string placeholders, and mode-specific key changes; the model may not complete every translation in one run.
 - `prompts` appends repository-specific Markdown to the default task prompt; use it for project priorities, e.g. renderer lifecycle, coordinate math, or module-specific focus.
-- `prompt_overrides` replaces the default task Markdown by task name. Files must be tracked on the trusted default-branch revision, nonempty, and at most 16 KB per override. If both settings target a task, the override replaces the default and `prompts` is appended after it. The shared response contract and tool/publishing limits always apply; use `body` for any custom headings or tables. Neither setting changes `smoke` or `evidence`.
+- `prompt_overrides` replaces the default task Markdown by task name. Files must be tracked on the trusted default-branch revision, nonempty, and at most 16 KB per override. If both settings target a task, the override replaces the default and `prompts` is appended after it. Write review templates as ordinary Markdown. The runner supplies the verdict instructions when `review_gate` or `review_verdict_json` is enabled. Neither setting changes `smoke` or `evidence`.
 - The [default prompts](../prompts) cover review, audit, triage, and the other supported tasks. The test-writer and visual Markdown are opt-in reference templates for future workflow integrations; they are not callable tasks today.
 
 ### Repository templates
