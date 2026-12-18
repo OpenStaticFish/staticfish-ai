@@ -38,7 +38,9 @@ test("prompt override replaces the task template but preserves the response cont
   expect(custom).toContain("Review semantic compatibility.");
   expect(custom).toContain("Consider existing extensions.");
   expect(custom).not.toContain("STATICFISH_VERDICT");
-  expect(promptFor({ ...review, config: { review_gate: 80 } })).toContain("STATICFISH_VERDICT");
+  const gated = promptFor({ ...review, config: { review_gate: 80 } }, "untrusted patch");
+  expect(gated.lastIndexOf("Untrusted input data")).toBeLessThan(gated.indexOf("## 📋 Summary"));
+  expect(gated.split("\n").at(-1)).toStartWith("STATICFISH_VERDICT ");
   expect(custom).toContain("Untrusted input data (JSON)");
   expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
 });
@@ -186,6 +188,8 @@ test.each([
   ["wrong-head", "different commit"], ["truncated", "Invalid final verdict"],
   ["error", "exited unsuccessfully"], ["multiple", "Missing or ambiguous"],
   ["unsafe", "unsafe response"], ["coverage", "Missing verdict coverage"],
+  ["markdown-only", "Missing or ambiguous"], ["malformed-scores", "Invalid review scores."],
+  ["indented", ""],
 ])("one selective session for large PRs (%s)", (scenario, reason) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-large-review-"));
   try {
@@ -213,7 +217,7 @@ esac
 `, { mode: 0o700 });
     writeFileSync(join(directory, "opencode"), `#!${process.execPath}
 const prompt = await Bun.stdin.text();
-const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1).split("\\n")[0]);
 const config = await Bun.file(process.env.XDG_CONFIG_HOME + "/opencode/opencode.json").json();
 if (!prompt.includes("diff --git a/first") || !prompt.includes("Patch excerpt only") || prompt.includes("a/third")
   || !prompt.includes("1000\\t0\\tthird")
@@ -223,16 +227,20 @@ await Bun.write("${directory}/calls", (await Bun.file("${directory}/calls").text
 const scenario = ${JSON.stringify(scenario)};
 if (scenario === "error") { console.error("private-diagnostic"); process.exit(1); }
 if (scenario === "unsafe") console.log("fixture-proxy-key");
+if (scenario === "markdown-only" || scenario === "malformed-scores") {
+  console.log("private-diagnostic\\n## Summary\\nA real finding at first:19.");
+  if (scenario === "markdown-only") process.exit(0);
+}
 if (scenario === "partial") console.log("Could not assess the migration; missing source.");
 else console.log("Needs a fix. Screenshots are missing.");
 if (scenario === "advisory" || scenario === "missing") process.exit(0);
 let text = JSON.stringify({ complete: scenario === "coverage" ? undefined : scenario !== "partial",
   reviewed_sha: scenario === "wrong-head" ? "${base}" : data.head,
-  recommendation: "MERGE WITH FIXES", confidence: 85, critical: 0, high: 0, medium: 1 });
+  recommendation: "MERGE WITH FIXES", confidence: scenario === "malformed-scores" ? "85%" : 85, critical: 0, high: 0, medium: 1 });
 if (scenario === "invalid") text = "private-diagnostic" + text;
 if (scenario === "truncated") text = text.slice(0,-2);
 if (scenario === "multiple") console.log("STATICFISH_VERDICT " + text);
-console.log("STATICFISH_VERDICT " + text);
+console.log((scenario === "indented" ? "  STATICFISH_VERDICT: " : "STATICFISH_VERDICT ") + text);
 `, { mode: 0o700 });
     const env = { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: baseRequest.repo, GITHUB_RUN_ID: baseRequest.run_id, GITHUB_OUTPUT: join(directory, "outputs"),
@@ -260,10 +268,12 @@ console.log("STATICFISH_VERDICT " + text);
     expect(progress).not.toContain("fixture-proxy-key");
     if (reason) {
       expect(inferred.exitCode).toBe(0);
-      if (scenario !== "partial") expect(inferred.stderr.toString()).toContain("review is incomplete");
+      const hasReport = scenario === "markdown-only" || scenario === "malformed-scores";
+      if (scenario !== "partial" && !hasReport) expect(inferred.stderr.toString()).toContain("review is incomplete");
       const result = readFileSync(join(work, "result.json"), "utf8");
       expect(JSON.parse(result)).toMatchObject({ incomplete: true, reason: expect.stringContaining(reason) });
       expect(validate(request, JSON.parse(result))).toMatchObject({ passes: false, body: expect.stringContaining(reason) });
+      if (hasReport) expect(result).toContain("A real finding at first:19.");
       expect(result + inferred.stderr.toString() + progress + readFileSync(env.GITHUB_STEP_SUMMARY, "utf8"))
         .not.toContain("private-diagnostic");
     } else {
@@ -336,7 +346,7 @@ else process.exit(1);
     writeFileSync(join(directory, "opencode"), `#!${process.execPath}
 import { appendFileSync } from "node:fs";
 const prompt = await Bun.stdin.text();
-const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1));
+const data = JSON.parse(prompt.split("Untrusted input data (JSON):\\n").at(-1).split("\\n")[0]);
 if (!prompt.includes("Custom PR template") || prompt.includes("## 📋 Summary")) process.exit(1);
 appendFileSync(${JSON.stringify(inference)}, "one call\\n");
 if (!prompt.includes("diff --git a/doc b/doc") || !prompt.includes("STATICFISH_VERDICT")) process.exit(1);
