@@ -510,6 +510,9 @@ test("snapshot isolates pinned regular files and uses the merge-base diff", () =
       if (!result.success) throw new Error(result.stderr.toString());
       return result.stdout.toString().trim();
     }
+    mkdirSync(join(repo, "art/blender"), { recursive: true });
+    mkdirSync(join(repo, "assets/models"), { recursive: true });
+    writeFileSync(join(repo, "art/blender/tank.blend"), "old model without a NUL");
     git("init", "--template=");
     writeFileSync(join(repo, "demo"), "original\n");
     writeFileSync(join(repo, ".env"), "secret fixture");
@@ -521,7 +524,12 @@ test("snapshot isolates pinned regular files and uses the merge-base diff", () =
     git("commit", "-m", "Common ancestor");
     const ancestor = git("rev-parse", "HEAD");
     writeFileSync(join(repo, "demo"), "PR change one\nPR change two\n");
-    git("commit", "-m", "PR change", "--", "demo");
+    writeFileSync(join(repo, "art/blender/tank.blend"), "BLENDER\0source bytes");
+    writeFileSync(join(repo, "assets/models/tank.GLB"), "glTF\0export bytes");
+    writeFileSync(join(repo, "assets/models/wear.png"), "PNG\0texture bytes");
+    writeFileSync(join(repo, "load.gd"), 'const TANK = preload("res://assets/models/tank.GLB")\n');
+    git("add", ".");
+    git("commit", "-m", "PR change");
     const pinnedHead = git("rev-parse", "HEAD");
     git("switch", "--detach", ancestor);
     writeFileSync(join(repo, "demo"), "Base branch moved\n");
@@ -530,7 +538,7 @@ test("snapshot isolates pinned regular files and uses the merge-base diff", () =
 
     const branch = { ref: "main", sha: base, repo: { full_name: baseRequest.repo } };
     const pr = { number: 2, title: "Test", state: "open", draft: false, user: { login: "maintainer", type: "User" },
-      changed_files: 1, additions: 2, deletions: 1, base: branch,
+      changed_files: 5, additions: 3, deletions: 1, base: branch,
       head: { ...branch, ref: "feature", sha: pinnedHead } };
     const event = join(directory, "event.json");
     writeFileSync(event, JSON.stringify({ repository: { default_branch: "main" }, pull_request: pr }));
@@ -562,8 +570,18 @@ process.exit(result.exitCode);
       expect(result.exitCode).toBe(0);
     }
     const source = readFileSync(env.GITHUB_ENV, "utf8").trim().split("=")[1]!;
-    expect(readFileSync(join(source, "review.diff"), "utf8").trim()).toBe(git("diff", ancestor, pinnedHead));
-    expect(readFileSync(join(source, "changes.txt"), "utf8")).toContain("2\t1\tdemo");
+    const diff = readFileSync(join(source, "review.diff"), "utf8");
+    expect(diff.trim()).toBe(git("diff", ancestor, pinnedHead));
+    expect(diff).toContain('+const TANK = preload("res://assets/models/tank.GLB")');
+    expect(diff).not.toMatch(/old model|source bytes|export bytes|texture bytes/);
+    const changes = readFileSync(join(source, "changes.txt"), "utf8");
+    expect(changes).toContain("2\t1\tdemo");
+    for (const path of ["art/blender/tank.blend", "assets/models/tank.GLB", "assets/models/wear.png"]) {
+      expect(changes).toContain(`-\t-\t${path}\n`);
+      expect(diff).toContain(`and b/${path} differ`);
+      expect(() => readFileSync(join(source, "head", path))).toThrow();
+    }
+    expect(() => readFileSync(join(source, "base/art/blender/tank.blend"))).toThrow();
     expect(readFileSync(join(source, "history.txt"), "utf8")).toContain("PR change");
     expect(readFileSync(join(source, "head/demo"), "utf8")).toContain("PR change one");
     expect(readFileSync(join(source, "base/demo"), "utf8")).toContain("Base branch moved");
@@ -940,6 +958,20 @@ test("catalog triage filters out unknown labels, preserves populated families, a
   if (plan.kind !== "triage") throw new Error("Expected triage plan");
   expect(triageLabels(catalog, plan.labels, ["enhancement", "proxmox"])).toEqual(["small", "pfsense"]);
   expect(validate(request, { body: "", labels: ["wontfix"] })).toEqual({ kind: "skip" });
+});
+
+test("model assets do not exempt other binaries, protected paths or unsafe patch data", () => {
+  const stats = "-\t-\tart/blender/tank.blend\0-\t-\tassets/models/tank.glb\0";
+  const diff = "Binary files a/assets/models/tank.glb and b/assets/models/tank.glb differ\n";
+  expect(blockedPatch(stats, diff)).toBeUndefined();
+  for (const path of ["tank.blend1", "tank.glb.exe", "tank.gltf", "capture.mp4"]) {
+    expect(blockedPatch(stats + `-\t-\t${path}\0`, diff)).toContain("unsupported binary");
+  }
+  for (const path of ["secrets/tank.glb", "art/.env.blend", "tank.key.glb", "art/../tank.blend"]) {
+    expect(blockedPatch(`-\t-\t${path}\0` + stats, diff)).toContain("protected");
+  }
+  expect(blockedPatch(stats + "-\t1\ttank.glb\0", diff)).toContain("invalid");
+  expect(blockedPatch(stats, diff + "\0")).toContain("binary data");
 });
 
 test("literal Git paths accept routes, spaces and Unicode but protect both sides of renames", () => {

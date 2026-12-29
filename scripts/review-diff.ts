@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { env, readRequest, require } from "./runtime";
 
 export const privateKey = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
+const imageAsset = /\.(?:png|ico|jpe?g|webp|gif|avif)$/i;
+const modelAsset = /\.(?:blend|glb)$/i;
 
 export function sensitivePath(path: string): boolean {
   const parts = path.toLowerCase().split("/");
@@ -17,9 +19,9 @@ export function blockedPatch(stats: string, diff: string): string | undefined {
   if (diff.includes("\0")) return "The patch contains binary data.";
   for (const row of stats.split("\0")) {
     if (!row) continue;
-    const fields = /^(\d+|-)\t(?:\d+|-)\t(.+)$/.exec(row);
+    const fields = /^(-\t-|\d+\t\d+)\t(.+)$/.exec(row);
     if (!fields || sensitivePath(fields[2]!)) return "The patch contains a protected or invalid path.";
-    if (fields[1] === "-" && !/\.(png|ico|jpe?g|webp|gif|avif)$/i.test(fields[2]!))
+    if (fields[1] === "-\t-" && !imageAsset.test(fields[2]!) && !modelAsset.test(fields[2]!))
       return "The patch contains an unsupported binary file.";
   }
 }
@@ -80,6 +82,8 @@ export function snapshot(): void {
       const match = /^100(?:644|755) blob ([a-f0-9]{40})\t([^\r\n]+)$/.exec(entry);
       if (!match) return [];
       const path = match[2]!;
+      // Keep both revisions out of the source workspace, even if one blob has no NUL.
+      if (modelAsset.test(path)) return [];
       if (sensitivePath(path) || path.split("/").some((part) => !part || part === "."
         || /^(?:\.opencode|\.agents|\.claude|\.gitignore|\.ignore|\.rgignore|opencode\.jsonc?|agents\.md|claude\.md|skill\.md)$/i.test(part))) return [];
       return [{ path, id: match[1]! }];
