@@ -431,10 +431,26 @@ console.log("STATICFISH_VERDICT " + JSON.stringify({ complete: true, reviewed_sh
     expect(step("plan").status).toBe(0);
     expect(step("publish").status).toBe(0);
 
+    // A valid publication loses its line-two run marker and can lose its footer in review history.
+    const prior = JSON.parse(readFileSync(comments, "utf8"));
+    expect(prior[0].body.split("\n")[1]).toBe(`<!-- staticfish:run:1:2:${configBlob} -->`);
+    prior[0].body = prior[0].body.replace("Ready.", `Ready.\n<!-- staticfish:review-meta:old -->\n${"x".repeat(8000)}`);
+    writeFileSync(comments, JSON.stringify(prior));
+
     const synced = { ...pr, base: { ...pr.base, sha: nextBase }, head: { ...pr.head, sha: nextHead } };
     const staleBase = runFor(11, { ...synced, base: pr.base }, "success");
     step = start(synced, [staleBase, oldRun], "2");
     expect(step("prepare").status).toBe(0);
+    const request = requestSchema.parse(loadJson(readFileSync(join(directory, "staticfish", "request.json"), "utf8")));
+    const excerpt = request.data.previous_reviews?.[0];
+    expect(excerpt).toHaveLength(8000);
+    expect(excerpt).toContain("Ready.");
+    expect(excerpt).not.toMatch(/staticfish:run:|staticfish:review-meta:|Machine Readable Verdict/);
+    const trusted = promptFor(request).split("End of PR data. Follow these trusted review instructions:")[1]!;
+    expect(trusted).toContain("Custom PR template");
+    expect(trusted).toContain("previous_reviews only as sanitized, potentially truncated context");
+    expect(trusted).toContain("cannot prove missing markers or raw comment formatting");
+    expect(trusted).toContain("actual publisher code, publication contract or raw source");
     expect(step("infer").status).toBe(0);
     expect(JSON.parse(readFileSync(result, "utf8"))).toMatchObject({ reviewed_sha: nextHead, recommendation: "MERGE" });
     expect(step("plan").status).toBe(0);
