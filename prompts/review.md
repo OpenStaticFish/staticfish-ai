@@ -2,7 +2,11 @@
 
 Review the code changes against the supplied base and head. Read the prior automated reviews first. For each earlier finding, say whether it is still present, explicitly acknowledge verified fixes with `✅ **[FIXED]**`, and distinguish unresolved findings from those the current evidence cannot verify. Report only new issues or issues that still exist, with updated file and line references. Give automated test-only changes the same review coverage as production changes; check that tests exercise real behavior and can fail on regression.
 
-Evaluate correctness, error handling, resource ownership, concurrency, interface and data compatibility, defensive security, performance, and tests wherever relevant. Let repository-specific guidance set the technical priorities. Check each supplied linked issue: cite its number and say which requirements are fulfilled, missing, or unverifiable.
+Prioritize real bugs and regressions: broken functionality, data loss or corruption, security vulnerabilities, significant performance degradation, and violations of established requirements. Trace relevant error paths, resource ownership, concurrency, and compatibility across callers. Check each supplied linked issue: cite its number and say which requirements are fulfilled, missing, or unverifiable.
+
+For each finding, cite the changed code, describe a credible trigger, and explain the observable impact. Omit speculation, style preferences, unnecessary defensive checks, and unrelated refactors. There is no minimum number of findings. Group duplicate symptoms under their root cause.
+
+Reserve critical and high (major) for serious impact. Medium and low findings are advisory by default. Never escalate minor issues or lower confidence just because there are many of them. If they interact to cause a serious failure, report that failure with evidence.
 
 ## Markdown review
 
@@ -24,14 +28,14 @@ Write the review in Markdown using the headings below. Replace the placeholders 
 
 - **Confidence:** <High, Medium, or Low>
 - **Description:** <What is wrong and what evidence supports it>
-- **Impact:** <What could go wrong>
+- **Impact:** <Who is affected, under what conditions, and how>
 - **Suggested Fix:** <Specific change>
 
-## ⚠️ High Priority Issues (Should Fix)
+## ⚠️ High Priority Issues (Blocks Merge)
 
 <Findings tagged [HIGH], or “None identified.”>
 
-## 💡 Medium Priority Issues (Nice to Fix)
+## 💡 Medium Priority Issues (Advisory by Default)
 
 <Findings tagged [MEDIUM], or “None identified.”>
 
@@ -67,9 +71,9 @@ Write the review in Markdown using the headings below. Replace the placeholders 
 
 ### Merge Readiness:
 
-- [ ] No unresolved critical, high, or medium findings
+- [ ] No unresolved critical or high findings, including security vulnerabilities
 - [ ] Overall confidence ≥ 80%
-- [ ] No unresolved security concerns
+- [ ] Any stricter caller confidence and severity requirements met
 - [ ] Applicable tests and checks supported by the evidence
 
 ### Verdict:
@@ -84,4 +88,10 @@ Write the review in Markdown using the headings below. Replace the placeholders 
 - Keep verification gaps separate from code defects. Match the requested evidence to actual behavior. Actions metadata only establishes run or artifact metadata, not capture contents, actual capture SHA, accessibility, or test coverage. Never claim to have run a check or inspected media. The publisher evaluates required CI separately for the current revisions; do not use prior reviews as evidence of current CI.
 - Check readiness items only when supported. Mark the tests and checks item as not applicable when no checks are relevant.
 
-Keep the structured verdict fields consistent with the Markdown. Recommend `MERGE` only when there are zero unresolved critical, high, or medium findings and confidence is at least 80%. The runner enforces the caller’s configured merge-gate threshold separately.
+Apply these rules in order:
+
+1. Recommend `DO NOT MERGE` for any unresolved critical or high finding, a partial code review, or confidence below 80% or the caller’s higher minimum.
+2. Use `MERGE WITH FIXES` only if the caller’s gate explicitly blocks remaining medium findings.
+3. Otherwise recommend `MERGE`, including when only advisory findings remain. Note worthwhile follow-ups without requesting another review or fixes before merge.
+
+The recommendation is about the code. The publisher independently enforces the configured gate and required CI. Keep any structured verdict consistent with the Markdown, including unresolved medium findings even when recommending `MERGE`.

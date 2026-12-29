@@ -38,11 +38,36 @@ test("prompt override replaces the task template but preserves the response cont
   expect(custom).toContain("Review semantic compatibility.");
   expect(custom).toContain("Consider existing extensions.");
   expect(custom).not.toContain("STATICFISH_VERDICT");
+  const customGated = promptFor({ ...review, config: { review_gate: 80 },
+    prompt_override: "Use MERGE WITH FIXES for advisory findings." });
+  expect(customGated).toContain("Use MERGE WITH FIXES for advisory findings.");
+  expect(customGated).not.toContain("Caller gate:");
+  expect(customGated.split("\n").at(-1)).toStartWith(`STATICFISH_VERDICT {"reviewed_sha":"${head}"`);
   const gated = promptFor({ ...review, config: { review_gate: 80 } }, "untrusted patch");
   expect(gated.lastIndexOf("Untrusted input data")).toBeLessThan(gated.indexOf("## 📋 Summary"));
+  expect(gated).toContain("medium findings also block merge");
   expect(gated.split("\n").at(-1)).toStartWith("STATICFISH_VERDICT ");
   expect(custom).toContain("Untrusted input data (JSON)");
   expect(promptFor({ ...baseRequest, prompt_override: "Not the smoke marker." })).toContain("STATICFISH_PROXY_OK");
+});
+
+test("shared reviews distinguish advisory findings from blockers and preserve counts", () => {
+  const review: Request = { ...baseRequest, task: "review", number: 7, head };
+  const prompt = promptFor(review);
+  expect(prompt).toContain("no minimum number of findings");
+  expect(prompt).toContain("Never escalate minor issues");
+  expect(prompt).toContain("No unresolved critical or high findings");
+  expect(prompt).not.toContain("critical, high, or medium");
+  expect(prompt).toContain("`DO NOT MERGE` for any unresolved critical or high finding");
+  expect(prompt).toContain("`MERGE`, including when only advisory findings remain");
+  expect(prompt).not.toContain("STATICFISH_VERDICT");
+
+  const shadow = promptFor({ ...review, task: "shadow", config: {
+    review_gate: { min_confidence: 90, block_at: "high" },
+  } });
+  expect(shadow).toContain("`MERGE`, including when only advisory findings remain");
+  expect(shadow).toContain("minimum confidence 90%; blocks high findings and above");
+  expect(shadow).toMatch(/count medium findings\s+even when recommending MERGE/);
 });
 
 test("smoke selects workflow, caller, then live shared model defaults", () => {
@@ -180,6 +205,25 @@ test("a severity-based gate uses only the configured confidence and finding cuto
   expect(validate(critical, { ...verdict, critical: 1 })).toMatchObject({ passes: false });
   expect(requestSchema.safeParse({ ...input, config: { review_gate: { min_confidence: 75, block_at: "low" } } }).success)
     .toBe(false);
+});
+
+test("MERGE with advisory findings keeps medium counts and respects stricter gates and required CI", () => {
+  const workflow = ".github/workflows/ci.yml";
+  const request: Request = { ...baseRequest, task: "review", head, review_ci: { [workflow]: "success" },
+    config: { review_gate: { min_confidence: 80, block_at: "high" }, review_verdict_json: true,
+      review_required_workflows: [workflow] } };
+  const review = { body: "Optional follow-ups.", reviewed_sha: head, recommendation: "MERGE",
+    confidence: 85, critical: 0, high: 0, medium: 5 };
+  const plan = validate(request, review);
+  expect(plan).toMatchObject({ kind: "review", gate: true, passes: true });
+  if (plan.kind !== "review") throw new Error("Expected review");
+  expect(plan.body).toContain('"medium_priority_issues": 5');
+  expect(plan.body).toContain('"recommendation": "MERGE"');
+  expect(validate({ ...request, review_ci: { [workflow]: "pending" } }, review))
+    .toMatchObject({ passes: false, body: expect.stringContaining('"recommendation": "DO NOT MERGE"') });
+  for (const review_gate of [80, { min_confidence: 80, block_at: "medium" }] as const) {
+    expect(validate({ ...request, config: { ...request.config, review_gate } }, review)).toMatchObject({ passes: false });
+  }
 });
 
 test.each([
