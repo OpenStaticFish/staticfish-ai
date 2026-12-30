@@ -132,6 +132,14 @@ function runInference(): void {
   require(url.protocol === "https:" && url.hostname && !url.username && !url.password
     && !url.search && !url.hash && url.pathname.replace(/\/+$/, "") === "/v1",
   "Provide an HTTPS proxy /v1 URL and an API key");
+  // CONNECT carries the original hostname to tailscaled for MagicDNS and keeps TLS end-to-end.
+  const proxy = process.env.TAILSCALE_HTTP_PROXY;
+  require(!proxy || /^127\.0\.0\.1:\d+$/.test(proxy), "Expected a loopback Tailscale proxy");
+  const bypass = "localhost,127.0.0.1,::1,models.opencode.ai";
+  const network = proxy ? {
+    HTTPS_PROXY: `http://${proxy}`, https_proxy: `http://${proxy}`,
+    NO_PROXY: bypass, no_proxy: bypass,
+  } : {};
   const directory = mkdtempSync(join(env("RUNNER_TEMP"), "staticfish-"));
   let value: unknown;
   const tools = isReview ? ["read", "glob", "grep"] : [];
@@ -164,7 +172,7 @@ function runInference(): void {
       const result = Bun.spawnSync(["opencode", "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
         stdin: Buffer.from(prompt),
         stdout: "pipe", stderr: "pipe", cwd: project, timeout: isReview ? 55 * 60_000 : 900_000, maxBuffer: 2 * 1024 * 1024,
-        env: { PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
+        env: { ...network, PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
           XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
           XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
       });

@@ -797,7 +797,7 @@ test("slash edits are one file and one hunk by default", () => {
   expect(() => validate(request, { ...result, content: changed.join("") })).toThrow("number of hunks");
 });
 
-test("smoke invokes OpenCode with the pinned profile, isolated config, and no GitHub credentials", () => {
+test.each(["", "127.0.0.1:1055"])("smoke isolates OpenCode credentials and networking (proxy: %s)", (proxy) => {
   const directory = mkdtempSync(join(tmpdir(), "staticfish-test-"));
   try {
     const work = join(directory, "staticfish");
@@ -805,6 +805,11 @@ test("smoke invokes OpenCode with the pinned profile, isolated config, and no Gi
     writeFileSync(join(work, "request.json"), JSON.stringify(baseRequest));
     writeFileSync(join(directory, "opencode"), `#!/bin/sh
 test -n "$PROXY_KEY" && test -z "$GH_TOKEN" && test -z "$APP_PRIVATE_KEY" || exit 1
+test "$HTTPS_PROXY" = "${proxy ? `http://${proxy}` : ""}" && test "$https_proxy" = "$HTTPS_PROXY" || exit 1
+test -z "$TAILSCALE_HTTP_PROXY" && test -z "$HTTP_PROXY" || exit 1
+if test -n "$HTTPS_PROXY"; then
+  sh -c 'test "$https_proxy" = "$HTTPS_PROXY" && test "$no_proxy" = "$NO_PROXY" && test -n "$NO_PROXY"' || exit 1
+fi
 test -f "$XDG_CONFIG_HOME/opencode/opencode.json" || exit 1
 test "$4" = --model && test "$5" = zigcraft/fixture-model || exit 1
 read -r prompt
@@ -815,6 +820,7 @@ printf 'STATICFISH_PROXY_OK\\n'
     const result = Bun.spawnSync([process.execPath, "--no-env-file", cli, "infer"], {
       env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
         GITHUB_STEP_SUMMARY: summary, PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key",
+        TAILSCALE_HTTP_PROXY: proxy, HTTPS_PROXY: "http://ambient.invalid", HTTP_PROXY: "http://ambient.invalid",
         GH_TOKEN: "fixture-github-token", APP_PRIVATE_KEY: "fixture-app-key" },
       stderr: "pipe",
     });
