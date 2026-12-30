@@ -19,7 +19,16 @@ on:
       locale:
         description: Target locale for catalog paths containing {locale}
         type: string
+      prepare-runner:
+        description: Runner label for preparation
+        type: string
+        default: ubuntu-24.04
       runner:
+        description: Runner label for inference
+        type: string
+        default: ubuntu-24.04
+      publish-runner:
+        description: Runner label for publishing
         type: string
         default: ubuntu-24.04
       pr-number:
@@ -75,7 +84,7 @@ concurrency:
 
 jobs:
   prepare:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.prepare-runner }}
     timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 10 || 5 }}
     permissions:
       actions: read
@@ -92,6 +101,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
@@ -138,6 +148,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
@@ -201,7 +212,7 @@ jobs:
   publish:
     if: needs.infer.outputs.artifact != ''
     needs: [prepare, infer]
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.publish-runner }}
     timeout-minutes: 5
     environment: ${{ inputs.environment }}
     permissions:
@@ -215,6 +226,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
