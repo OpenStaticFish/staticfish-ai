@@ -178,10 +178,15 @@ jobs:
         run: bun --no-env-file scripts/staticfish.ts snapshot
       - run: bun install --global --trust @opencode/cli@2.3.0
       - if: inputs.tailscale
-        name: Validate enrollment tag
+        name: Validate enrollment tag and select Tailscale networking
+        id: networking
         env:
           TAILSCALE_TAG: ${{ inputs.tailscale-tag }}
-        run: '[[ "$TAILSCALE_TAG" =~ ^tag:[a-zA-Z][a-zA-Z0-9-]*$ ]]'
+        run: |
+          [[ "$TAILSCALE_TAG" =~ ^tag:[a-zA-Z][a-zA-Z0-9-]*$ ]]
+          if [[ ! -c /dev/net/tun ]]; then
+            echo 'proxy=127.0.0.1:1055' >> "$GITHUB_OUTPUT"
+          fi
       - if: inputs.tailscale
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
@@ -192,9 +197,11 @@ jobs:
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
           args: --shields-up
+          tailscaled-args: ${{ steps.networking.outputs.proxy && format('--tun=userspace-networking --outbound-http-proxy-listen={0}', steps.networking.outputs.proxy) || '' }}
           use-cache: 'false'
           log-mode: quiet
       - env:
+          TAILSCALE_HTTP_PROXY: ${{ steps.networking.outputs.proxy }}
           PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL }}
           PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
         run: bun --no-env-file scripts/staticfish.ts infer

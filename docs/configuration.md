@@ -43,6 +43,8 @@ A tailnet-only proxy uses two separate credentials: **Tailscale OIDC** gets the 
 
 For a private Tailscale proxy, pass `tailscale: true` and set `tailscale-tag` to the one tag authorized by your federated identity (defaults to `tag:ci`). Bind trust to the approved caller repository/default branch and the pinned shared workflow identity (`job_workflow_ref` or `job_workflow_sha`). Restrict the tag to the proxy endpoint.
 
+Runners with `/dev/net/tun` use normal Tailscale networking. Without that device, the workflow starts `tailscaled` in userspace mode with an HTTP proxy on `127.0.0.1:1055`. Only the OpenCode inference process and its children receive the proxy settings. Use the same HTTPS `/v1` URL: CONNECT passes the hostname to Tailscale for MagicDNS resolution and preserves certificate verification against that hostname.
+
 To keep credentials in a caller environment, pass `environment` and protect that environment with a default-branch-only deployment rule. In that environment, set `STATICFISH_PROXY_URL`, `STATICFISH_TS_CLIENT_ID` and `STATICFISH_TS_AUDIENCE` as variables and `CLI_PROXY_API_KEY` as a secret. For publishing, also set the `STATICFISH_APP_ID` variable and `STATICFISH_APP_PRIVATE_KEY` secret there. Do not pass the repository secrets or set same-named credentials at wider scopes. Inference and publishing jobs bind to the caller environment; evidence only runs in the read-only prepare job. With no environment input, callers keep passing `PROXY_BASE_URL`, `PROXY_KEY`, `TS_CLIENT_ID`, `TS_AUDIENCE`, `APP_ID`, and `APP_PRIVATE_KEY` as workflow secrets.
 
 ## Repository policy
