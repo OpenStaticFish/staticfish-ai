@@ -803,7 +803,8 @@ test.each(["", "127.0.0.1:1055"])("smoke isolates OpenCode credentials and netwo
     const work = join(directory, "staticfish");
     mkdirSync(work);
     writeFileSync(join(work, "request.json"), JSON.stringify(baseRequest));
-    writeFileSync(join(directory, "opencode"), `#!/bin/sh
+    const executable = join(directory, "pinned-cli");
+    writeFileSync(executable, `#!/bin/sh
 test -n "$PROXY_KEY" && test -z "$GH_TOKEN" && test -z "$APP_PRIVATE_KEY" || exit 1
 test "$HTTPS_PROXY" = "${proxy ? `http://${proxy}` : ""}" && test "$https_proxy" = "$HTTPS_PROXY" || exit 1
 test -z "$TAILSCALE_HTTP_PROXY" && test -z "$HTTP_PROXY" || exit 1
@@ -817,13 +818,17 @@ test "$prompt" = 'Reply with exactly STATICFISH_PROXY_OK' || exit 1
 printf 'STATICFISH_PROXY_OK\\n'
 `, { mode: 0o700 });
     const summary = join(directory, "summary");
-    const result = Bun.spawnSync([process.execPath, "--no-env-file", cli, "infer"], {
-      env: { ...process.env, PATH: `${directory}:${process.env.PATH}`, RUNNER_TEMP: directory,
+    const run = (binary: string) => Bun.spawnSync([process.execPath, "--no-env-file", cli, "infer"], {
+      env: { ...process.env, STATICFISH_OPENCODE: binary, PATH: "/usr/bin:/bin", RUNNER_TEMP: directory,
         GITHUB_STEP_SUMMARY: summary, PROXY_BASE_URL: "https://test.invalid/v1", PROXY_KEY: "fixture-proxy-key",
         TAILSCALE_HTTP_PROXY: proxy, HTTPS_PROXY: "http://ambient.invalid", HTTP_PROXY: "http://ambient.invalid",
         GH_TOKEN: "fixture-github-token", APP_PRIVATE_KEY: "fixture-app-key" },
       stderr: "pipe",
     });
+    const missing = run(join(directory, "private-missing-path"));
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stderr.toString().trim()).toBe("Could not start OpenCode: executable or working directory not found.");
+    const result = run(executable);
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
     expect(readFileSync(summary, "utf8")).toContain("zigcraft/fixture-model");
