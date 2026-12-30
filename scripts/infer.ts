@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { answerSchemas, contextLimit, modelId, textLimit } from "./contracts";
 import type { Request } from "./contracts";
 import { catalogBatches } from "./catalog-batches";
-import { byteCount, clearState, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
+import { InputError, byteCount, clearState, env, loadJson, parse, readRequest, require, saveState, summary } from "./runtime";
 import { validate } from "./validate";
 import { privateKey } from "./review-diff";
 
@@ -169,13 +169,24 @@ function runInference(): void {
     function run(prompt: string, phase: string): string {
       const start = performance.now();
       console.log(`StaticFish inference: ${phase} (${provider}/${model})`);
-      const result = Bun.spawnSync(["opencode", "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
+      const executable = process.env.STATICFISH_OPENCODE ?? "opencode";
+      const launch = () => Bun.spawnSync([executable, "run", "--standalone", "--archived", "--model", `${provider}/${model}`], {
         stdin: Buffer.from(prompt),
         stdout: "pipe", stderr: "pipe", cwd: project, timeout: isReview ? 55 * 60_000 : 900_000, maxBuffer: 2 * 1024 * 1024,
         env: { ...network, PATH: env("PATH"), HOME: home, TERM: "dumb", NO_COLOR: "1", PROXY_KEY: key,
           XDG_CONFIG_HOME: join(home, "config"), XDG_DATA_HOME: join(home, "data"),
           XDG_STATE_HOME: join(home, "state"), XDG_CACHE_HOME: join(home, "cache") },
       });
+      let result;
+      try {
+        result = launch();
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        const reason = code === "ENOENT" ? "executable or working directory not found"
+          : code === "EACCES" ? "permission denied" : "process launch failed";
+        const message = `Could not start OpenCode: ${reason}.`;
+        throw isReview ? new ReviewFailure(message) : new InputError(message);
+      }
       const end = performance.now();
       const elapsed = `${Math.round((end - start) / 1000)}s, ${Math.round((end - started) / 1000)}s total`;
       if (isReview && result.exitedDueToTimeout) throw new ReviewFailure("OpenCode timed out.");

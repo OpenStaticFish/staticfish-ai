@@ -176,7 +176,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun --no-env-file scripts/staticfish.ts snapshot
-      - run: bun install --global --trust @opencode/cli@2.3.0
+      - name: Install and verify OpenCode
+        id: opencode
+        run: |
+          directory="$(mktemp -d "$RUNNER_TEMP/opencode.XXXXXXXX")"
+          cd "$directory"
+          echo '{"private":true}' > package.json
+          bun install --trust @opencode/cli@2.3.0
+          cli="$PWD/node_modules/.bin/opencode"
+          "$cli" --version
+          echo "executable=$cli" >> "$GITHUB_OUTPUT"
       - if: inputs.tailscale
         name: Validate enrollment tag and select Tailscale networking
         id: networking
@@ -201,6 +210,7 @@ jobs:
           use-cache: 'false'
           log-mode: quiet
       - env:
+          STATICFISH_OPENCODE: ${{ steps.opencode.outputs.executable }}
           TAILSCALE_HTTP_PROXY: ${{ steps.networking.outputs.proxy }}
           PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL }}
           PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
