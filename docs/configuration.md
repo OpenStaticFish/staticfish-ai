@@ -14,7 +14,13 @@
 | `i18n-quality` | `workflow_dispatch` | PR correcting existing JSON catalog strings |
 | `smoke` | `workflow_dispatch` | Exact-response connectivity check in the Actions summary |
 
-Pass `task` on each call. `publish` defaults to `false`. `runner` defaults to `ubuntu-24.04`; it changes the inference runner only. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. For review and evidence, set `review-all-base-branches: true` to accept same-repository PRs targeting other branches. Use each task once per caller workflow run so artifact names are distinct.
+Pass `task` on each call. `publish` defaults to `false`. `config-path` defaults to `.github/staticfish-ai.json`. Manual PR tasks require `pr-number` and the exact `head-sha`. All tasks start from the caller's default branch. For review and evidence, set `review-all-base-branches: true` to accept same-repository PRs targeting other branches. Use each task once per caller workflow run so artifact names are distinct.
+
+## Runner selection
+
+Set `prepare-runner` for preparation, `runner` for inference, and `publish-runner` for publishing under the caller's `with:`. Each accepts one runner label and defaults independently to `ubuntu-24.04`. Setting only `runner` changes inference only.
+
+Choose trusted, isolated Linux runners with Bash. Each job checks for GitHub CLI (`gh`), Git and `unzip` before setting up Bun. Preinstall them or provide `apt-get` with root access or passwordless `sudo` to install missing packages. Inference with `tailscale: true` also requires passwordless `sudo`.
 
 ## Model and provider settings
 
