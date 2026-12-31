@@ -18,7 +18,10 @@ Pass `task` on each call. `publish` defaults to `false`. `config-path` defaults 
 
 ## Runner selection
 
-Set `prepare-runner` for preparation, `runner` for inference, and `publish-runner` for publishing under the caller's `with:`. Each accepts one runner label and defaults independently to `ubuntu-24.04`. Setting only `runner` changes inference only.
+Set runner labels under the caller's `with:`. Each input accepts one label and defaults independently to `ubuntu-24.04`.
+
+- `run.yml`: Use `prepare-runner` for preparation, `runner` for inference, and `publish-runner` for publishing.
+- `verify.yml`: Use `runner` for the read-only verification job. For example, add `runner: celesto-small` alongside `bot-id` in the [verification caller](../examples/staticfish-verify.yml).
 
 Choose trusted, isolated Linux runners with Bash. Each job checks for GitHub CLI (`gh`), Git and `unzip` before setting up Bun. Preinstall them or provide `apt-get` with root access or passwordless `sudo` to install missing packages. Inference with `tailscale: true` also requires passwordless `sudo`.
 

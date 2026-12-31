@@ -12,6 +12,10 @@ on:
       config-path:
         type: string
         default: .github/staticfish-ai.json
+      runner:
+        description: Runner label for verification
+        type: string
+        default: ubuntu-24.04
       pr-number:
         type: number
       base-sha:
@@ -27,7 +31,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ inputs.runner }}
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@main
@@ -35,6 +39,7 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
       - uses: oven-sh/setup-bun@main
         with:
           bun-version-file: package.json

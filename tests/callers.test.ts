@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import verifier from "../.github/workflows/verify.yml";
 import { GitHub } from "../scripts/github";
 import type { Request } from "../scripts/contracts";
 import { catalogPairs, promptPaths } from "../scripts/prepare";
@@ -40,6 +41,13 @@ test("locale expansion scopes dashboard and docs together and rejects ambiguous 
     catalog_batched: true, catalogs: { "fr.json": { before: {}, source: { greeting: "Hi" } } },
   } }, { catalog_batches: [{ body: "Added greeting", catalogs: { "fr.json": { greeting: "Salut" } } }] });
   expect(plan).toMatchObject({ kind: "patch", key: `fr-${base}` });
+});
+
+test("verification accepts a runner label without requiring existing callers to set one", () => {
+  const { runner } = verifier.on.workflow_call.inputs;
+  expect(runner).toMatchObject({ type: "string", default: "ubuntu-24.04" });
+  expect(runner.required).not.toBe(true);
+  expect(verifier.jobs.verify["runs-on"]).toBe("${{ inputs.runner }}");
 });
 
 const target = { head, base, blob, bot: 42, number: 3, workflow: ".github/workflows/review.yml",
