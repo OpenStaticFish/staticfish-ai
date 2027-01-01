@@ -2,6 +2,7 @@ import type { Plan, Request } from "./contracts";
 import { GitHub, gh, issueText, writePermissions } from "./github";
 import type { Comment, Issue, PullRequest } from "./github";
 import { reviewCi } from "./review-ci";
+import { completed, receipt } from "./receipt";
 import { digest, env, loadJson, output, readRequest, readState, require, saveState } from "./runtime";
 import { triageLabels, validate } from "./validate";
 
@@ -49,7 +50,7 @@ export function publicationPlan(): void {
   if (plan.kind === "skip") return;
   const api = new GitHub(env("GITHUB_REPOSITORY"));
   checkCurrent(api, request, plan);
-  if (plan.kind === "review") {
+  if (plan.kind === "review" && process.env.REUSE_REVIEW !== "true") {
     request.review_ci = reviewCi(api, request);
     saveState("request.json", request);
   }
@@ -69,15 +70,19 @@ export function pendingReview(): void {
   require(request.task === "review" && request.config.review_gate != null && request.head,
     "Missing configured review gate");
   const api = new GitHub(env("GITHUB_REPOSITORY"));
+  if (process.env.REUSE_REVIEW === "true" && completed(api, request, true)) {
+    output("reused", "true");
+    return;
+  }
   const plan: Plan = { kind: "review", body: "", gate: true, passes: false };
-  for (const context of ["ai-review", "ai-merge-gate"]) {
+  for (const context of ["ai-review", process.env.REUSE_REVIEW === "true" ? "staticfish-verdict" : "ai-merge-gate"]) {
     checkCurrent(api, request, plan);
     api.write(`/statuses/${request.head}`, { context, state: "pending",
       target_url: `https://github.com/${api.repo}/actions/runs/${request.run_id}` });
   }
 }
 
-function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string): void {
+function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kind: "review" | "comment" }>, bot: string): string {
   const { number } = request;
   require(number, "Missing comment target");
   const key = plan.kind === "review" ? `review:${request.base}:${request.head}`
@@ -91,12 +96,13 @@ function publishComment(api: GitHub, request: Request, plan: Extract<Plan, { kin
   const body = marker + report;
   // An incomplete attempt must never overwrite a previously published report:
   // its unresolved findings may be the only surviving copy.
-  const existing = plan.kind === "review" && plan.incomplete
+  const existing = plan.kind === "review" && (plan.incomplete || process.env.REUSE_REVIEW === "true")
     ? comments.find((item) => item.user.login === bot && item.body === body)
     : comments.toReversed().find((item) => item.user.login === bot && item.body.startsWith(marker));
-  if (existing && existing.body === body) return;
+  if (existing && existing.body === body) return body;
   if (existing) api.write(`/issues/comments/${existing.id}`, { body }, "PATCH");
   else api.write(path, { body });
+  return body;
 }
 
 function publishAudit(api: GitHub, request: Request, plan: Extract<Plan, { kind: "audit" }>, bot: string): void {
@@ -170,17 +176,26 @@ export function publish(): void {
   const bot = env("APP_BOT");
   switch (plan.kind) {
     case "review":
-    case "comment":
-      publishComment(api, request, plan, bot);
+    case "comment": {
+      const body = publishComment(api, request, plan, bot);
       if (plan.kind === "review" && plan.gate) {
         checkCurrent(api, request, plan);
         const statuses = `/statuses/${request.head}`;
         const target_url = `https://github.com/${api.repo}/actions/runs/${request.run_id}`;
+        if (process.env.REUSE_REVIEW === "true" && !plan.incomplete) {
+          const description = receipt(request, body, env("GITHUB_RUN_ATTEMPT"));
+          api.write(statuses, { context: "staticfish-verdict", state: plan.passes ? "success" : "failure", target_url });
+          checkCurrent(api, request, plan);
+          api.write(statuses, { context: "ai-review", state: "success", description, target_url });
+          break;
+        }
         api.write(statuses, { context: "ai-review", state: plan.incomplete ? "failure" : "success", target_url });
-        api.write(statuses, { context: "ai-merge-gate", state: plan.passes ? "success" : "failure", target_url });
+        api.write(statuses, { context: process.env.REUSE_REVIEW === "true" ? "staticfish-verdict" : "ai-merge-gate",
+          state: plan.passes ? "success" : "failure", target_url });
         require(plan.passes, "Published: this revision did not pass the configured AI merge gate");
       }
       break;
+    }
     case "audit":
       publishAudit(api, request, plan, bot);
       break;

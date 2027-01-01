@@ -1,0 +1,81 @@
+name: Protected squash
+on:
+  workflow_call:
+    inputs:
+      auto-squash:
+        type: boolean
+        default: false
+      bot-id:
+        type: number
+        required: true
+      review-workflow:
+        type: string
+        default: .github/workflows/staticfish-review.yml
+      config-path:
+        type: string
+        default: .github/staticfish-ai.json
+      profile:
+        type: string
+      model:
+        type: string
+      environment:
+        type: string
+      runner:
+        type: string
+        default: ubuntu-24.04
+    secrets:
+      APP_ID:
+        required: false
+      APP_PRIVATE_KEY:
+        required: false
+      STATICFISH_APP_PRIVATE_KEY:
+        required: false
+permissions:
+  contents: read
+  actions: read
+  statuses: read
+  pull-requests: read
+jobs:
+  squash:
+    if: >-
+      inputs.auto-squash && github.event_name == 'workflow_run' &&
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ inputs.runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 6
+    concurrency: staticfish-squash-${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@main
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
+      - uses: oven-sh/setup-bun@main
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
+      - id: app
+        uses: actions/create-github-app-token@main
+        with:
+          app-id: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
+          private-key: ${{ inputs.environment == '' && secrets.APP_PRIVATE_KEY || secrets.STATICFISH_APP_PRIVATE_KEY }}
+          permission-contents: write
+      - run: bun --no-env-file scripts/squash.ts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_TOKEN: ${{ steps.app.outputs.token }}
+          CI_RUN: ${{ github.event.workflow_run.id }}
+          CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          BOT_ID: ${{ inputs.bot-id }}
+          REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+          PROFILE: ${{ inputs.profile }}
+          CUSTOM_MODEL: ${{ inputs.model }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SHARED_REPOSITORY: ${{ job.workflow_repository }}
+          SHARED_SHA: ${{ job.workflow_sha }}

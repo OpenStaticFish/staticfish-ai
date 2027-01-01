@@ -1,5 +1,5 @@
 import { textLimit } from "./contracts";
-import { InputError, loadJson, require } from "./runtime";
+import { env, InputError, loadJson, require } from "./runtime";
 
 export interface Actor {
   login: string;
@@ -62,6 +62,7 @@ export interface BlobEntry {
 export const writePermissions = new Set(["admin", "maintain", "write"]);
 
 interface Options {
+  token?: string;
   body?: unknown;
   method?: string;
   headers?: string[];
@@ -77,6 +78,7 @@ export function gh(endpoint: string, options: Options = {}): string | null {
   for (const header of options.headers ?? []) args.push("-H", header);
   if (options.body !== undefined) args.push("--input", "-");
   const result = Bun.spawnSync(args, {
+    env: options.token ? { ...process.env, GH_TOKEN: options.token } : process.env,
     stdin: options.body === undefined ? null : Buffer.from(JSON.stringify(options.body)),
     stdout: "pipe",
     stderr: "pipe",
@@ -98,7 +100,8 @@ export class GitHub {
   constructor(readonly repo: string) {}
 
   get<T>(path: string): T {
-    return loadJson(gh(`repos/${this.repo}${path}`)!) as T;
+    const token = path.startsWith("/actions/") ? process.env.ACTIONS_READ_TOKEN : undefined;
+    return loadJson(gh(`repos/${this.repo}${path}`, token ? { token } : {})!) as T;
   }
 
   maybeGet<T>(path: string): T | null {
@@ -119,6 +122,13 @@ export class GitHub {
 
   write(path: string, body: unknown, method = "POST"): void {
     gh(`repos/${this.repo}${path}`, { body, method });
+  }
+
+  squash(number: number, head: string): boolean {
+    const result = gh(`repos/${this.repo}/pulls/${number}/merge`, {
+      method: "PUT", body: { sha: head, merge_method: "squash" }, token: env("MERGE_TOKEN"),
+    });
+    return (loadJson(result!) as { merged: boolean }).merged === true;
   }
 
   head(branch: string): string {

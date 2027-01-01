@@ -342,18 +342,11 @@ export function promptPaths({ task, config }: Request, tree: Map<string, BlobEnt
   return { overlay, override: tree.has(path) ? path : tree.has(shared) ? shared : undefined };
 }
 
-export function prepare(): void {
-  const task = parse(tasks, env("TASK"), "Unknown task");
+export function trustedRequest(api: GitHub, task: Task, baseBranch: string, revision: string) {
   const profile = parse(profiles, process.env.PROFILE || "custom", "Unknown model profile");
   const workflowModel = process.env.CUSTOM_MODEL ?? "";
   require(!workflowModel || modelId.safeParse(workflowModel).success,
     "Invalid model for the selected profile");
-  require(events[task].includes(env("GITHUB_EVENT_NAME")), "Task is not supported for this event");
-  const event = loadJson(readFileSync(env("GITHUB_EVENT_PATH"), "utf8")) as Event;
-  const api = new GitHub(env("GITHUB_REPOSITORY"));
-  const baseBranch = event.repository.default_branch;
-  require(env("GITHUB_REF") === `refs/heads/${baseBranch}`, "Run from the repository's trusted default branch");
-  const revision = parse(sha, env("GITHUB_SHA"), "Invalid source revision");
   const tree = task !== "smoke" || !workflowModel ? api.files(revision) : undefined;
   const configEntry = tree?.get(checkedPath(env("CONFIG_PATH")));
   const config = configEntry
@@ -372,15 +365,6 @@ export function prepare(): void {
     shared_sha: env("SHARED_SHA"), run_id: env("GITHUB_RUN_ID"), config_blob: configEntry?.sha ?? null, config, data: {},
   };
   if (tree && task !== "smoke") {
-    const data = collect(api, event, request, tree);
-    if (!data) return;
-    if (task === "evidence") {
-      summary(`Exact PR head: \`${request.head}\`. Up to 30 Actions PR runs and up to 12 linked metadata entries. `
-        + "Run SHAs do not establish capture SHAs or prove attachment contents. Missing checks are unverified."
-        + `\n\n\`\`\`json\n${JSON.stringify(data.evidence).replaceAll("`", "\\u0060")}\n\`\`\``);
-      return;
-    }
-    request.data = data;
     const { overlay, override } = promptPaths(request, tree);
     if (overlay) {
       const entry = tree.get(checkedPath(overlay));
@@ -396,10 +380,33 @@ export function prepare(): void {
       request.prompt_override_blob = entry.sha;
     }
   }
+  return { request, tree };
+}
+
+export function prepare(): void {
+  const task = parse(tasks, env("TASK"), "Unknown task");
+  require(events[task].includes(env("GITHUB_EVENT_NAME")), "Task is not supported for this event");
+  const event = loadJson(readFileSync(env("GITHUB_EVENT_PATH"), "utf8")) as Event;
+  const api = new GitHub(env("GITHUB_REPOSITORY"));
+  const baseBranch = event.repository.default_branch;
+  require(env("GITHUB_REF") === `refs/heads/${baseBranch}`, "Run from the repository's trusted default branch");
+  const revision = parse(sha, env("GITHUB_SHA"), "Invalid source revision");
+  const { request, tree } = trustedRequest(api, task, baseBranch, revision);
+  if (tree && task !== "smoke") {
+    const data = collect(api, event, request, tree);
+    if (!data) return;
+    if (task === "evidence") {
+      summary(`Exact PR head: \`${request.head}\`. Up to 30 Actions PR runs and up to 12 linked metadata entries. `
+        + "Run SHAs do not establish capture SHAs or prove attachment contents. Missing checks are unverified."
+        + `\n\n\`\`\`json\n${JSON.stringify(data.evidence).replaceAll("`", "\\u0060")}\n\`\`\``);
+      return;
+    }
+    request.data = data;
+  }
   const { catalogs: _catalogs, ...metadata } = request.data;
   require(task === "review" || task === "shadow" || byteCount(JSON.stringify({ ...request, data: metadata })) <= contextLimit,
     "Request metadata exceeds the context budget");
   saveState("request.json", parse(requestSchema, request, "Invalid prepared request"));
-  if (task === "review" && config.review_gate != null) output("gate", "true");
+  if (task === "review" && request.config.review_gate != null) output("gate", "true");
   output("ready", "true");
 }
