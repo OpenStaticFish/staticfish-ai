@@ -47,6 +47,14 @@ on:
       publish:
         type: boolean
         default: false
+      reuse-review:
+        type: boolean
+        default: false
+      bot-id:
+        type: number
+      review-workflow:
+        type: string
+        default: .github/workflows/staticfish-review.yml
       tailscale:
         type: boolean
         default: false
@@ -130,9 +138,60 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  infer:
-    if: needs.prepare.outputs.ready == 'true' && inputs.task != 'evidence'
+  receipt:
+    if: inputs.reuse-review && needs.prepare.outputs.ready == 'true'
     needs: prepare
+    runs-on: ${{ inputs.publish-runner }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      reused: ${{ steps.lookup.outputs.reused }}
+    steps:
+      - run: test "$VALID" = true
+        env:
+          VALID: ${{ inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true' }}
+      - uses: actions/checkout@main
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          persist-credentials: false
+      - run: bash scripts/ensure-runner-tools.sh
+      - uses: oven-sh/setup-bun@main
+        with:
+          bun-version-file: package.json
+          no-cache: true
+      - run: bun install --frozen-lockfile --production --ignore-scripts
+      - uses: actions/download-artifact@main
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact }}
+          path: ${{ runner.temp }}/staticfish
+      - id: app
+        uses: actions/create-github-app-token@main
+        with:
+          app-id: ${{ inputs.environment == '' && secrets.APP_ID || vars.STATICFISH_APP_ID }}
+          private-key: ${{ inputs.environment == '' && secrets.APP_PRIVATE_KEY || secrets.STATICFISH_APP_PRIVATE_KEY }}
+          permission-pull-requests: read
+          permission-contents: read
+          permission-statuses: write
+      - id: lookup
+        run: bun --no-env-file scripts/staticfish.ts pending
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ACTIONS_READ_TOKEN: ${{ github.token }}
+          REUSE_REVIEW: 'true'
+          BOT_ID: ${{ inputs.bot-id }}
+          REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
+          SHARED_REPOSITORY: ${{ job.workflow_repository }}
+
+  infer:
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.ready == 'true' &&
+      inputs.task != 'evidence' && (!inputs.reuse-review ||
+      (needs.receipt.result == 'success' && needs.receipt.outputs.reused != 'true'))
+    needs: [prepare, receipt]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ (inputs.task == 'i18n-missing' || inputs.task == 'i18n-quality') && 120 || (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
     environment: ${{ inputs.environment }}
@@ -158,7 +217,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: ${{ runner.temp }}/staticfish
-      - if: inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'
+      - if: "!inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
         id: pending-app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -168,7 +227,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-pull-requests: read
           permission-statuses: write
-      - if: inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'
+      - if: "!inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
         env:
           GH_TOKEN: ${{ steps.pending-app.outputs.token }}
         run: bun --no-env-file scripts/staticfish.ts pending
@@ -200,8 +259,14 @@ jobs:
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
-          oauth-client-id: ${{ inputs.environment == '' && secrets.TS_CLIENT_ID || vars.STATICFISH_TS_CLIENT_ID }}
-          audience: ${{ inputs.environment == '' && secrets.TS_AUDIENCE || vars.STATICFISH_TS_AUDIENCE }}
+          oauth-client-id: >-
+            ${{ inputs.environment == '' && secrets.TS_CLIENT_ID ||
+            inputs.environment != '' && inputs.task == 'review' && github.event_name == 'workflow_dispatch' &&
+            vars.STATICFISH_TS_DISPATCH_CLIENT_ID || vars.STATICFISH_TS_CLIENT_ID }}
+          audience: >-
+            ${{ inputs.environment == '' && secrets.TS_AUDIENCE ||
+            inputs.environment != '' && inputs.task == 'review' && github.event_name == 'workflow_dispatch' &&
+            vars.STATICFISH_TS_DISPATCH_AUDIENCE || vars.STATICFISH_TS_AUDIENCE }}
           tags: ${{ inputs.tailscale-tag }}
           version: 1.104.4
           sha256sum: 624ea093d47d62cf56f17b8332d74b8decda4a1faa610ebc60a1de334b2b3dc9
@@ -227,7 +292,9 @@ jobs:
           retention-days: 1
 
   publish:
-    if: needs.infer.outputs.artifact != ''
+    if: "!cancelled() && needs.infer.result == 'success' && needs.infer.outputs.artifact != ''"
+    env:
+      REUSE_REVIEW: ${{ inputs.reuse-review }}
     needs: [prepare, infer]
     runs-on: ${{ inputs.publish-runner }}
     timeout-minutes: 5

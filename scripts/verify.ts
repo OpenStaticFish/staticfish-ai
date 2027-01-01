@@ -4,6 +4,31 @@ import { GitHub } from "./github";
 import type { BlobEntry, PullRequest } from "./github";
 import { checkedPath, env, InputError, loadJson, parse, require } from "./runtime";
 import { passesGate } from "./validate";
+import { trustedRequest } from "./prepare";
+import { completed, current } from "./receipt";
+import { reviewCi } from "./review-ci";
+
+export function reviewTarget(api: GitHub, number: number, base: string, head: string) {
+  require(Number.isSafeInteger(number) && number > 0, "Invalid PR");
+  const branch = env("DEFAULT_BRANCH");
+  require(api.head(branch) === base, "Stale base");
+  const { request } = trustedRequest(api, "review", branch, base);
+  return { ...request, number, base, head, base_ref: branch };
+}
+
+export function approved(api: GitHub, request: ReturnType<typeof reviewTarget>) {
+  current(api, request);
+  const result = completed(api, request);
+  if (!result) return false;
+  require(result.passes, "Completed review blocks this revision");
+  if (request.config.review_required_workflows?.length) {
+    const checks = Object.values(reviewCi(api, request));
+    require(!checks.includes("failed"), "Required CI failed");
+    if (!checks.every(state => state === "success")) return false;
+  }
+  current(api, request);
+  return true;
+}
 
 interface Target {
   number: number;
@@ -76,6 +101,15 @@ async function main() {
   const number = Number(env("PR_NUMBER"));
   const bot = Number(env("BOT_ID"));
   require([number, bot].every(n => Number.isSafeInteger(n) && n > 0), "Invalid PR or bot ID");
+  if (process.env.REUSE_REVIEW === "true") {
+    const request = reviewTarget(api, number, base, head);
+    const deadline = Date.now() + 60 * 60_000;
+    do {
+      if (approved(api, request)) return;
+      await Bun.sleep(30_000);
+    } while (Date.now() < deadline);
+    throw new InputError("Missing completed review or required CI for this head and base");
+  }
   const workflow = checkedPath(env("REVIEW_WORKFLOW"));
   const entry = api.get<BlobEntry>(`/contents/${checkedPath(env("CONFIG_PATH"))}?ref=${base}`);
   const config = parse(policy, loadJson(api.text(entry)), "Invalid base policy");

@@ -2,6 +2,13 @@ name: Verify StaticFish review
 on:
   workflow_call:
     inputs:
+      reuse-review:
+        type: boolean
+        default: false
+      profile:
+        type: string
+      model:
+        type: string
       bot-id:
         description: Numeric user ID of the publishing App bot
         type: number
@@ -48,6 +55,12 @@ jobs:
       - run: bun --no-env-file scripts/verify.ts
         env:
           GH_TOKEN: ${{ github.token }}
+          REUSE_REVIEW: ${{ inputs.reuse-review }}
+          PROFILE: ${{ inputs.profile }}
+          CUSTOM_MODEL: ${{ inputs.model }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SHARED_REPOSITORY: ${{ job.workflow_repository }}
+          SHARED_SHA: ${{ job.workflow_sha }}
           BOT_ID: ${{ inputs.bot-id }}
           REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
           CONFIG_PATH: ${{ inputs.config-path }}

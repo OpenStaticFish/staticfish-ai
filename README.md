@@ -19,6 +19,7 @@ Test generation and visual analysis are planned as optional integrations. Projec
 - [Caller examples](examples/) — copy only the workflows you need; all inherit the shared model.
 - [Configuration](docs/configuration.md) — tasks, provider profiles, repository policy, and prompts.
 - [GitHub App setup](docs/github-app.md) — bot identity, repository permissions, and rollout.
+- [Verified review reuse and protected squash](docs/verified-review.md) — opt-in CI integration and caller example.
 - [Architecture](docs/architecture.md) — job boundaries, current limitations, and optional integrations.
 
 The docs are plain Markdown with relative links so they can move into a docs site later.
