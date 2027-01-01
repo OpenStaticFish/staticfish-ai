@@ -484,6 +484,15 @@ console.log("STATICFISH_VERDICT " + JSON.stringify({ complete: true, reviewed_sh
     expect(failures.at(-1)).toMatchObject({ context: "ai-merge-gate", state: "failure" });
     expect(afterIncomplete).toHaveLength(beforeIncomplete.length + 1);
     expect(afterIncomplete.some(({ body }) => body === beforeIncomplete.at(-1)!.body)).toBe(true);
+
+    // Reuse publishes a distinct decision and immutable receipt on both events.
+    const reuse = { REUSE_REVIEW: "true", GITHUB_RUN_ATTEMPT: "1" };
+    writeFileSync(result, JSON.stringify({ body: "Ready.", reviewed_sha: nextHead, recommendation: "MERGE",
+      confidence: 90, critical: 0, high: 0, medium: 0 }));
+    expect(step("publish", reuse).status).toBe(0);
+    const reused = readFileSync(writes, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(reused.at(-2)).toMatchObject({ context: "staticfish-verdict", state: "success" });
+    expect(reused.at(-1)).toMatchObject({ context: "ai-review", state: "success", description: expect.stringMatching(/^v1:/) });
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

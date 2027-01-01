@@ -1,0 +1,23 @@
+name: Craftination required StaticFish review
+on: pull_request
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: read
+  statuses: read
+
+jobs:
+  review:
+    # This source workflow also receives pull_request events in staticfish-ai.
+    # Never skip a target PR based on its author, fork, draft state or labels.
+    if: github.event.repository.id == 1100057461
+    uses: OpenStaticFish/staticfish-ai/.github/workflows/verify.yml@main
+    with:
+      reuse-review: true
+      bot-id: 362172316
+      profile: zigcraft
+      review-workflow: .github/workflows/staticfish-review.yml
+      pr-number: ${{ github.event.pull_request.number }}
+      base-sha: ${{ github.event.pull_request.base.sha }}
+      head-sha: ${{ github.event.pull_request.head.sha }}
