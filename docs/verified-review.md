@@ -54,6 +54,33 @@ jobs:
 
 Omit the last two inputs for a directly reachable proxy. For environment `staticfish`, set `STATICFISH_TS_CLIENT_ID` and `STATICFISH_TS_AUDIENCE` for `pull_request_target`. Manual reviews use `STATICFISH_TS_DISPATCH_CLIENT_ID` and `STATICFISH_TS_DISPATCH_AUDIENCE`, each falling back to its usual value. Restrict each federated identity to the repository, matching `event_name`, `sub: repo:OWNER/REPO:environment:staticfish`, `workflow_ref: OWNER/REPO/.github/workflows/staticfish-review.yml@refs/heads/DEFAULT` and `job_workflow_ref: OpenStaticFish/staticfish-ai/.github/workflows/run.yml@refs/heads/main`. Confirm actual claims and audience before enabling enrollment. Neither verification nor squash requests OIDC.
 
+#### Optional identity preflight
+
+Before enabling enrollment, use the **same caller path, environment and runner** on the default branch. Keep its permissions and temporarily replace the review `with` block with:
+
+```yaml
+    with:
+      task: review
+      environment: staticfish
+      oidc-diagnostic: true
+      oidc-owner-id: '123'
+      oidc-repository-id: '456'
+      oidc-audience: urn:staticfish:probe:review
+```
+
+Substitute trusted numeric IDs. No secrets or PR parameters are needed; use an empty `workflow_dispatch:` trigger for this stage. Exercise both `workflow_dispatch` and `pull_request_target`. The existing `infer` job requests a GitHub OIDC token for the probe audience, compares claims in memory and reports only field names and PASS/FAIL. It checks the issuer, audience, immutable `repo:OWNER@123/REPO@456:environment:staticfish` subject, owner/repository IDs, event, default branch ref, caller path/ref, shared `run.yml@refs/heads/main` and environment. Optional `oidc-expected-sub` must match the derived immutable subject. Set `review-workflow` for a custom caller path. Omit `oidc-audience` to check the configured event audience after provisioning. Probe inputs never select the normal enrollment audience.
+
+This diagnostic compares the runner response only; it grants no access and supplies no review evidence. It skips preparation, App tokens, enrollment, inference, artifacts and publication even if other inputs enable them. Keep required checks in force. Restore the normal caller after both probes pass.
+
+For normal inference with a protected environment, `vars.STATICFISH_PROXY_URL` takes precedence. If it is absent, explicitly pass the trusted organization endpoint alongside `with`:
+
+```yaml
+    secrets:
+      PROXY_BASE_URL: ${{ secrets.STATICFISH_PROXY_URL }}
+```
+
+The same HTTPS `/v1` endpoint checks apply. Never source this value from PR data.
+
 ### 2. Add this job to the existing `pull_request` workflow named `CI`
 
 Run on opened, synchronize, reopened and ready_for_review. Keep the job parallel to tests. Require its observed GitHub Actions check name (normally `StaticFish / verify`) and retain all other required checks. The example targets same-repository, default-branch PRs by human authors; preserve your separate policy for forks and bots.

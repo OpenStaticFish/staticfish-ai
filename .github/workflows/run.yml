@@ -55,6 +55,18 @@ on:
       review-workflow:
         type: string
         default: .github/workflows/staticfish-review.yml
+      oidc-diagnostic:
+        description: Compare review identity claims only; disables all review work and publication
+        type: boolean
+        default: false
+      oidc-repository-id:
+        type: string
+      oidc-owner-id:
+        type: string
+      oidc-expected-sub:
+        type: string
+      oidc-audience:
+        type: string
       tailscale:
         type: boolean
         default: false
@@ -87,11 +99,12 @@ on:
 permissions: {}
 
 concurrency:
-  group: staticfish-${{ inputs.task }}-${{ github.event.pull_request.number || inputs.pr-number || github.event.issue.number || 'repo' }}
+  group: staticfish-${{ inputs.oidc-diagnostic && 'oidc-probe' || inputs.task }}-${{ github.event.pull_request.number || inputs.pr-number || github.event.issue.number || 'repo' }}
   cancel-in-progress: false
 
 jobs:
   prepare:
+    if: "!inputs.oidc-diagnostic"
     runs-on: ${{ inputs.prepare-runner }}
     timeout-minutes: ${{ (inputs.task == 'review' || inputs.task == 'shadow') && 10 || 5 }}
     permissions:
@@ -139,7 +152,7 @@ jobs:
           retention-days: 1
 
   receipt:
-    if: inputs.reuse-review && needs.prepare.outputs.ready == 'true'
+    if: "!inputs.oidc-diagnostic && inputs.reuse-review && needs.prepare.outputs.ready == 'true'"
     needs: prepare
     runs-on: ${{ inputs.publish-runner }}
     environment: ${{ inputs.environment }}
@@ -188,9 +201,9 @@ jobs:
 
   infer:
     if: >-
-      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.ready == 'true' &&
+      !cancelled() && (inputs.oidc-diagnostic || (needs.prepare.result == 'success' && needs.prepare.outputs.ready == 'true' &&
       inputs.task != 'evidence' && (!inputs.reuse-review ||
-      (needs.receipt.result == 'success' && needs.receipt.outputs.reused != 'true'))
+      (needs.receipt.result == 'success' && needs.receipt.outputs.reused != 'true'))))
     needs: [prepare, receipt]
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ (inputs.task == 'i18n-missing' || inputs.task == 'i18n-quality') && 120 || (inputs.task == 'review' || inputs.task == 'shadow') && 60 || 20 }}
@@ -207,17 +220,34 @@ jobs:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
           persist-credentials: false
-      - run: bash scripts/ensure-runner-tools.sh
+      - if: "!inputs.oidc-diagnostic"
+        run: bash scripts/ensure-runner-tools.sh
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version-file: package.json
           no-cache: true
-      - run: bun install --frozen-lockfile --production --ignore-scripts
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      - name: Compare review OIDC claims
+        if: inputs.oidc-diagnostic
+        run: bun --no-env-file scripts/oidc-diagnostic.ts
+        env:
+          TASK: ${{ inputs.task }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REVIEW_WORKFLOW: ${{ inputs.review-workflow }}
+          EXPECTED_ENVIRONMENT: ${{ inputs.environment }}
+          EXPECTED_REPOSITORY_ID: ${{ inputs.oidc-repository-id }}
+          EXPECTED_OWNER_ID: ${{ inputs.oidc-owner-id }}
+          EXPECTED_SUB: ${{ inputs.oidc-expected-sub }}
+          EXPECTED_AUDIENCE: >-
+            ${{ inputs.oidc-audience || github.event_name == 'workflow_dispatch' &&
+            vars.STATICFISH_TS_DISPATCH_AUDIENCE || vars.STATICFISH_TS_AUDIENCE }}
+      - if: "!inputs.oidc-diagnostic"
+        run: bun install --frozen-lockfile --production --ignore-scripts
+      - if: "!inputs.oidc-diagnostic"
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
           artifact-ids: ${{ needs.prepare.outputs.artifact }}
           path: ${{ runner.temp }}/staticfish
-      - if: "!inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
+      - if: "!inputs.oidc-diagnostic && !inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
         id: pending-app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -227,15 +257,16 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-pull-requests: read
           permission-statuses: write
-      - if: "!inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
+      - if: "!inputs.oidc-diagnostic && !inputs.reuse-review && inputs.task == 'review' && inputs.publish && needs.prepare.outputs.gate == 'true'"
         env:
           GH_TOKEN: ${{ steps.pending-app.outputs.token }}
         run: bun --no-env-file scripts/staticfish.ts pending
-      - if: (inputs.task == 'review' || inputs.task == 'shadow')
+      - if: "!inputs.oidc-diagnostic && (inputs.task == 'review' || inputs.task == 'shadow')"
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun --no-env-file scripts/staticfish.ts snapshot
       - name: Install and verify OpenCode
+        if: "!inputs.oidc-diagnostic"
         id: opencode
         run: |
           directory="$(mktemp -d "$RUNNER_TEMP/opencode.XXXXXXXX")"
@@ -245,7 +276,7 @@ jobs:
           cli="$PWD/node_modules/.bin/opencode"
           "$cli" --version
           echo "executable=$cli" >> "$GITHUB_OUTPUT"
-      - if: inputs.tailscale
+      - if: "!inputs.oidc-diagnostic && inputs.tailscale"
         name: Validate enrollment tag and select Tailscale networking
         id: networking
         env:
@@ -255,7 +286,7 @@ jobs:
           if [[ ! -c /dev/net/tun ]]; then
             echo 'proxy=127.0.0.1:1055' >> "$GITHUB_OUTPUT"
           fi
-      - if: inputs.tailscale
+      - if: "!inputs.oidc-diagnostic && inputs.tailscale"
         id: tailnet
         uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
         with:
@@ -274,17 +305,18 @@ jobs:
           tailscaled-args: ${{ steps.networking.outputs.proxy && format('--tun=userspace-networking --outbound-http-proxy-listen={0}', steps.networking.outputs.proxy) || '' }}
           use-cache: 'false'
           log-mode: quiet
-      - env:
+      - if: "!inputs.oidc-diagnostic"
+        env:
           STATICFISH_OPENCODE: ${{ steps.opencode.outputs.executable }}
           TAILSCALE_HTTP_PROXY: ${{ steps.networking.outputs.proxy }}
-          PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL }}
+          PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL || secrets.PROXY_BASE_URL }}
           PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
         run: bun --no-env-file scripts/staticfish.ts infer
-      - if: always() && steps.tailnet.outcome == 'success'
+      - if: always() && !inputs.oidc-diagnostic && steps.tailnet.outcome == 'success'
         run: sudo -n tailscale logout
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         id: upload
-        if: inputs.publish && inputs.task != 'shadow' && inputs.task != 'evidence' && inputs.task != 'smoke'
+        if: "!inputs.oidc-diagnostic && inputs.publish && inputs.task != 'shadow' && inputs.task != 'evidence' && inputs.task != 'smoke'"
         with:
           name: staticfish-result-${{ inputs.task }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/staticfish/result.json
@@ -292,7 +324,7 @@ jobs:
           retention-days: 1
 
   publish:
-    if: "!cancelled() && needs.infer.result == 'success' && needs.infer.outputs.artifact != ''"
+    if: "!cancelled() && !inputs.oidc-diagnostic && needs.infer.result == 'success' && needs.infer.outputs.artifact != ''"
     env:
       REUSE_REVIEW: ${{ inputs.reuse-review }}
     needs: [prepare, infer]
