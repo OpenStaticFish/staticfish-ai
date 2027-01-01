@@ -81,6 +81,12 @@ For normal inference with a protected environment, `vars.STATICFISH_PROXY_URL` t
 
 The same HTTPS `/v1` endpoint checks apply. Never source this value from PR data.
 
+#### Craftination protected proxy
+
+For Craftination review set `craftination-review-proxy: true`, `task: review`, `profile: zigcraft` and `environment: staticfish`. **Omit all proxy mappings and never use `secrets: inherit`.** Provision `CRAFTINATION_REVIEW_PROXY_URL` and `CRAFTINATION_REVIEW_PROXY_KEY` only as secrets in that protected environment. Keep both names absent from repository and organization secrets. The runner cannot distinguish inherited secret provenance; enforce this scope and protect the caller workflow before enabling inference.
+
+The dedicated path checks the repository and owner IDs, event, task, environment, nonblank key and a fixed SHA-256 digest of the exact UTF-8 endpoint before enrollment and again before inference. Do not append a newline or normalize the URL. There is no generic key or URL fallback. Endpoint changes require trusted review of a new digest. Diagnostic mode skips both secret-consuming steps.
+
 ### 2. Add this job to the existing `pull_request` workflow named `CI`
 
 Run on opened, synchronize, reopened and ready_for_review. Keep the job parallel to tests. Require its observed GitHub Actions check name (normally `StaticFish / verify`) and retain all other required checks. The example targets same-repository, default-branch PRs by human authors; preserve your separate policy for forks and bots.
@@ -98,6 +104,12 @@ Run on opened, synchronize, reopened and ready_for_review. Keep the job parallel
       reuse-review: true
       bot-id: ${{ fromJSON(vars.STATICFISH_BOT_ID) }}
 ```
+
+#### Craftination organization ruleset
+
+Use `OpenStaticFish/staticfish-ai`, ref `refs/heads/main`, path [`.github/workflows/craftination-required-review.yml`](../.github/workflows/craftination-required-review.yml) as the required workflow source for Craftination's default branch (`dev`). Its display name is `Craftination required StaticFish review`. Select the workflow itself in the ruleset. Keep DCO, tests, strict protection and human review requirements independent. The wrapper skips unrelated repository IDs and delegates only to read-only `verify.yml@main` with `zigcraft`, bot user `362172316` and `.github/workflows/staticfish-review.yml`. It uses the event PR number and actual base/head, checks out only the shared workflow revision, and never starts inference.
+
+Pilot in evaluate mode before enforcement. Confirm the target repository ID and PR payload reach the required workflow, the job runs rather than skips, and valid receipts pass while missing, blocking, edited or stale evidence fails. A green `staticfish-verdict` alone cannot approve. Confirm behavior on drafts, forks and bot PRs: verification rejects ineligible PRs or times out when there is no eligible publisher. This is a `pull_request` workflow only; it does not support merge queues. Check whether completion wakes the squash caller before relying on that event. A shared revision change requires matching new review evidence. Retain existing checks until the ruleset has been validated.
 
 ### 3. `.github/workflows/staticfish-squash.yml`
 

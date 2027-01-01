@@ -67,6 +67,10 @@ on:
         type: string
       oidc-audience:
         type: string
+      craftination-review-proxy:
+        description: Require the dedicated Craftination environment key and approved endpoint
+        type: boolean
+        default: false
       tailscale:
         type: boolean
         default: false
@@ -240,6 +244,15 @@ jobs:
           EXPECTED_AUDIENCE: >-
             ${{ inputs.oidc-audience || github.event_name == 'workflow_dispatch' &&
             vars.STATICFISH_TS_DISPATCH_AUDIENCE || vars.STATICFISH_TS_AUDIENCE }}
+      - name: Check Craftination proxy before enrollment
+        if: "!inputs.oidc-diagnostic && inputs.craftination-review-proxy"
+        # Environment-only secrets. Deliberately absent from workflow_call.secrets.
+        env:
+          TASK: ${{ inputs.task }}
+          REVIEW_ENVIRONMENT: ${{ inputs.environment }}
+          PROXY_BASE_URL: ${{ secrets.CRAFTINATION_REVIEW_PROXY_URL }}
+          PROXY_KEY: ${{ secrets.CRAFTINATION_REVIEW_PROXY_KEY }}
+        run: bun --no-env-file scripts/craftination-proxy.ts
       - if: "!inputs.oidc-diagnostic"
         run: bun install --frozen-lockfile --production --ignore-scripts
       - if: "!inputs.oidc-diagnostic"
@@ -305,13 +318,25 @@ jobs:
           tailscaled-args: ${{ steps.networking.outputs.proxy && format('--tun=userspace-networking --outbound-http-proxy-listen={0}', steps.networking.outputs.proxy) || '' }}
           use-cache: 'false'
           log-mode: quiet
-      - if: "!inputs.oidc-diagnostic"
+      - if: "!inputs.oidc-diagnostic && !inputs.craftination-review-proxy"
         env:
           STATICFISH_OPENCODE: ${{ steps.opencode.outputs.executable }}
           TAILSCALE_HTTP_PROXY: ${{ steps.networking.outputs.proxy }}
           PROXY_BASE_URL: ${{ inputs.environment == '' && secrets.PROXY_BASE_URL || vars.STATICFISH_PROXY_URL || secrets.PROXY_BASE_URL }}
           PROXY_KEY: ${{ inputs.environment == '' && secrets.PROXY_KEY || secrets.CLI_PROXY_API_KEY }}
         run: bun --no-env-file scripts/staticfish.ts infer
+      - name: Infer with the dedicated Craftination proxy
+        if: "!inputs.oidc-diagnostic && inputs.craftination-review-proxy"
+        env:
+          TASK: ${{ inputs.task }}
+          REVIEW_ENVIRONMENT: ${{ inputs.environment }}
+          STATICFISH_OPENCODE: ${{ steps.opencode.outputs.executable }}
+          TAILSCALE_HTTP_PROXY: ${{ steps.networking.outputs.proxy }}
+          PROXY_BASE_URL: ${{ secrets.CRAFTINATION_REVIEW_PROXY_URL }}
+          PROXY_KEY: ${{ secrets.CRAFTINATION_REVIEW_PROXY_KEY }}
+        run: |
+          bun --no-env-file scripts/craftination-proxy.ts
+          bun --no-env-file scripts/staticfish.ts infer
       - if: always() && !inputs.oidc-diagnostic && steps.tailnet.outcome == 'success'
         run: sudo -n tailscale logout
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7

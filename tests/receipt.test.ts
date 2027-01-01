@@ -113,6 +113,19 @@ test("reject edited, impersonated, incomplete, failed and superseded evidence", 
   expect(completed(api, r)).toBeUndefined();
 });
 
+test("a success status alone cannot authorize required review, including for forks and stale heads", () => {
+  const api = new Api().publish();
+  api.statuses[0]!.context = "staticfish-verdict";
+  expect(approved(api, r)).toBe(false);
+  api.publish(1);
+  expect(() => approved(api, r)).toThrow("blocks");
+  api.pr.head.repo.full_name = "fork/test";
+  expect(() => approved(api, r)).toThrow("changed");
+  api.pr.head.repo.full_name = r.repo;
+  api.pr.head.sha = base;
+  expect(() => approved(api, r)).toThrow("changed");
+});
+
 test("refresh independent CI against the same immutable verdict", () => {
   const api = new Api().publish();
   const target = { ...r, config: { ...r.config, review_required_workflows: ["tests.yml"] } };
